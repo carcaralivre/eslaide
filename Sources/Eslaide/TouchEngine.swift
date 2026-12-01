@@ -69,6 +69,11 @@ struct Finger {
     let id: Int32
     let x: Float
     let y: Float
+    /// Contact size as the trackpad reports it: total pressure area and the
+    /// ellipse axes. A palm is much bigger than a fingertip.
+    var size: Float = 0
+    var major: Float = 0
+    var minor: Float = 0
 }
 
 /// Turns raw trackpad frames into edge slides.
@@ -97,7 +102,17 @@ final class TouchEngine {
         let startX: Float
         let startY: Float
         let cursor: CGPoint
+        /// Biggest contact seen so far, for palm rejection.
+        var maxMajor: Float = 0
+        var maxSize: Float = 0
     }
+
+    // Palm rejection, calibrated on a MacBook trackpad: fingertips measured
+    // major axis 8.9–12.4 and size 0.4–1.2 when a slide starts; palms resting
+    // on the edge measured major 18.6–25.2 and size 1.8–5.2. A touch this big
+    // before the slide engages is a palm, not a finger.
+    private let palmMajorAxis: Float = 15.5
+    private let palmSize: Float = 2.5
 
     private struct Slide {
         let id: Int32
@@ -144,7 +159,8 @@ final class TouchEngine {
                     let t = touches[i]
                     // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
                     guard t.state == 3 || t.state == 4 else { continue }
-                    fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y))
+                    fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y,
+                                          size: t.size, major: t.majorAxis, minor: t.minorAxis))
                 }
             }
             DispatchQueue.main.async { TouchEngine.shared.handle(device: device, fingers) }
@@ -236,16 +252,30 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
+            if TypingGuard.isTyping {
+                DebugLog.write("edge touch ignored: typing \(Self.describe(f))")
+                phase = .ignored
+                return
+            }
+            DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
             phase = .candidate(Candidate(id: f.id, edges: edges, startX: f.x, startY: f.y, cursor: CursorLock.position))
 
         case .ignored:
             return
 
-        case let .candidate(c):
+        case var .candidate(c):
             guard fingers.count == 1, let f = fingers.first, f.id == c.id else {
                 phase = .ignored
                 return
             }
+            c.maxMajor = max(c.maxMajor, f.major)
+            c.maxSize = max(c.maxSize, f.size)
+            if c.maxMajor >= palmMajorAxis || c.maxSize >= palmSize {
+                DebugLog.write(String(format: "palm rejected: major=%.2f size=%.2f", c.maxMajor, c.maxSize))
+                phase = .ignored
+                return
+            }
+            phase = .candidate(c)
             let dx = abs(f.x - c.startX)
             let dy = abs(f.y - c.startY)
             let side = c.edges.first { $0.isVertical }
@@ -307,6 +337,7 @@ final class TouchEngine {
             value = state.keyboard
         }
 
+        DebugLog.write("slide \(edge.rawValue) starts \(Self.describe(finger))")
         CursorLock.lock(at: cursor)
         let coordinate = edge.isVertical ? finger.y : finger.x
         phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
@@ -362,6 +393,11 @@ final class TouchEngine {
         watchdog?.invalidate()
         watchdog = nil
         state.activeEdge = nil
+    }
+
+    /// Contact size for the log, to calibrate palm rejection.
+    private static func describe(_ f: Finger) -> String {
+        String(format: "size=%.2f major=%.2f minor=%.2f", f.size, f.major, f.minor)
     }
 
     private static func display(at point: CGPoint) -> CGDirectDisplayID {

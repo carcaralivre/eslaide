@@ -49,6 +49,18 @@ enum MediaKeys {
     }
 }
 
+/// Palm rejection: while you type, a palm resting on the trackpad edge must not
+/// start a slide. Edge touches that begin shortly after a key press are ignored.
+enum TypingGuard {
+    /// How long after a key press new edge touches are ignored.
+    static let window: TimeInterval = 0.6
+    private(set) static var lastKeyPress = Date.distantPast
+
+    static func keyPressed() { lastKeyPress = Date() }
+
+    static var isTyping: Bool { Date().timeIntervalSince(lastKeyPress) < window }
+}
+
 /// Swallows pointer movement while a slide is in progress, wherever the finger
 /// wanders on the trackpad, so nothing under the hidden pointer reacts.
 /// Needs Accessibility permission.
@@ -63,7 +75,8 @@ enum PointerBlocker {
             DebugLog.write("pointer blocker not installed: no Accessibility permission")
             return
         }
-        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        // Key presses are only timestamped (see TypingGuard), never read.
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
 
         guard let port = CGEvent.tapCreate(
@@ -72,6 +85,10 @@ enum PointerBlocker {
             callback: { _, type, event, _ in
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     PointerBlocker.reenable()
+                    return Unmanaged.passUnretained(event)
+                }
+                if type == .keyDown {
+                    TypingGuard.keyPressed()
                     return Unmanaged.passUnretained(event)
                 }
                 if !CursorLock.isHolding && CursorLock.jumpChecksLeft > 0 {

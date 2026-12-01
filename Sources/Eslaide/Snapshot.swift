@@ -104,7 +104,8 @@ enum Snapshot {
 
         for i in 0..<frames {
             let f = GestureDemo.frame(at: Double(i) / fps, settings: settings)
-            let view = TrackpadDiagram(settings: settings, active: f.edge, finger: f.finger)
+            let view = TrackpadDiagram(settings: settings, active: f.edge, finger: f.finger,
+                                       fingerOpacity: f.opacity, smoothsFinger: false)
                 .frame(width: 360, height: 170)
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Color(white: 0.13)))

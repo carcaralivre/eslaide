@@ -139,13 +139,25 @@ struct GestureDemo: View {
     var body: some View {
         TimelineView(.animation) { context in
             let frame = GestureDemo.frame(at: context.date.timeIntervalSinceReferenceDate, settings: settings)
-            TrackpadDiagram(settings: settings, active: frame.edge, finger: frame.finger)
+            TrackpadDiagram(settings: settings, active: frame.edge, finger: frame.finger,
+                            fingerOpacity: frame.opacity, smoothsFinger: false)
         }
     }
 
-    /// Length of one loop: each configured edge gets a slide, then a short pause.
-    static let slideDuration = 2.4
-    static let pause = 0.5
+    struct Frame {
+        var edge: Edge?
+        var finger: CGPoint
+        var opacity: Double
+    }
+
+    // One slide, like a real finger: it lands near one end, glides to the
+    // other with an ease-in/ease-out, rests, glides back, rests and lifts.
+    static let land = 0.3
+    static let glide = 1.0
+    static let rest = 0.25
+    static let lift = 0.3
+    static let pause = 0.45
+    static var slideDuration: Double { land + glide + rest + glide + rest + lift }
 
     static func edges(_ settings: Settings) -> [Edge] {
         let all: [Edge] = [.right, .left, .top]
@@ -157,20 +169,43 @@ struct GestureDemo: View {
         Double(edges(settings).count) * (slideDuration + pause)
     }
 
-    /// Where the demo finger is at time `t` (seconds): which edge, and the
-    /// position on the trackpad (0…1, origin bottom-left).
-    static func frame(at t: Double, settings: Settings) -> (edge: Edge?, finger: CGPoint) {
+    /// Where the demo finger is at time `t` (seconds).
+    static func frame(at t: Double, settings: Settings) -> Frame {
         let edges = edges(settings)
         let segment = slideDuration + pause
         let local = t.truncatingRemainder(dividingBy: Double(edges.count) * segment)
         let index = min(edges.count - 1, Int(local / segment))
         let p = local - Double(index) * segment
-        guard p < slideDuration else { return (nil, CGPoint(x: 0.5, y: 0.5)) }
-        // Up, down and back to the middle, eased.
-        let wave = 0.5 + 0.38 * sin(p / slideDuration * 2 * .pi)
-        switch edges[index] {
-        case .left, .right: return (edges[index], CGPoint(x: 0.5, y: wave))
-        case .top: return (.top, CGPoint(x: wave, y: 0.95))
+        guard p < slideDuration else { return Frame(edge: nil, finger: CGPoint(x: 0.5, y: 0.5), opacity: 0) }
+
+        // Progress along the edge (0 = start end, 1 = far end) and visibility.
+        let low = 0.18, high = 0.82
+        var progress = 0.0
+        var opacity = 1.0
+        var clock = p
+        if clock < land {
+            opacity = ease(clock / land)
+        } else if (clock - land) < glide {
+            progress = ease((clock - land) / glide)
+        } else if (clock - land - glide) < rest {
+            progress = 1
+        } else if (clock - land - glide - rest) < glide {
+            progress = 1 - ease((clock - land - glide - rest) / glide)
+        } else {
+            clock -= land + glide + rest + glide
+            progress = 0
+            if clock > rest { opacity = 1 - ease(min(1, (clock - rest) / lift)) }
         }
+        let along = low + (high - low) * progress
+        switch edges[index] {
+        case .left, .right: return Frame(edge: edges[index], finger: CGPoint(x: 0.5, y: along), opacity: opacity)
+        case .top: return Frame(edge: .top, finger: CGPoint(x: along, y: 0.95), opacity: opacity)
+        }
+    }
+
+    /// Smooth start and stop (ease-in-out).
+    private static func ease(_ x: Double) -> Double {
+        let t = max(0, min(1, x))
+        return t * t * (3 - 2 * t)
     }
 }

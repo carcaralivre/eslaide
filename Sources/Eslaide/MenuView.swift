@@ -468,6 +468,11 @@ struct TrackpadDiagram: View {
     @ObservedObject var settings: Settings
     var active: Edge?
     var finger: CGPoint
+    /// How visible the finger dot is (the demo fades it in and out as it lands and lifts).
+    var fingerOpacity: Double = 1
+    /// Smooth the dot between updates. Right for the live trackpad, which reports
+    /// in bursts; off for the demo, which already moves it every frame.
+    var smoothsFinger = true
 
     private let inset: CGFloat = 8
     private let gap: CGFloat = 6
@@ -530,12 +535,14 @@ struct TrackpadDiagram: View {
                         .frame(width: 16, height: 16)
                         .shadow(color: control.tint, radius: 8)
                         .shadow(color: control.tint.opacity(0.6), radius: 16)
+                        .scaleEffect(0.6 + 0.4 * fingerOpacity)
+                        .opacity(fingerOpacity)
                         .position(point)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
             .animation(.spring(response: 0.25, dampingFraction: 0.85), value: active)
-            .animation(.interactiveSpring(), value: finger)
+            .animation(smoothsFinger ? .interactiveSpring() : nil, value: finger)
             .animation(.spring(response: 0.3), value: settings.edgeWidth)
         }
         .frame(height: 160)

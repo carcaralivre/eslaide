@@ -45,3 +45,7 @@ Requer Xcode e macOS 13 ou mais novo.
 | `Scripts/make_icon.swift` | Gera o ícone: camadas Liquid Glass em `Icon/AppIcon.icon` e versão achatada para macOS antigo |
 
 Como usa APIs internas do macOS, o app não pode ir para a App Store.
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).

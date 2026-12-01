@@ -132,20 +132,21 @@ enum VolumeFeedback {
 
 // MARK: - Haptics
 
+/// Taptic feedback on the trackpad the finger is on.
 enum Haptics {
-    static func tick() {
+    static func tick(on device: Int32) {
         let settings = Settings.shared
         guard settings.hapticsEnabled else { return }
-        fire(settings.hapticStrength.tickID, fallback: .alignment)
+        fire(settings.hapticStrength.tickID, on: device, fallback: .alignment)
     }
 
-    static func limit() {
+    static func limit(on device: Int32) {
         guard Settings.shared.hapticsEnabled else { return }
-        fire(Settings.shared.hapticStrength.limitID, fallback: .levelChange)
+        fire(Settings.shared.hapticStrength.limitID, on: device, fallback: .levelChange)
     }
 
-    private static func fire(_ id: Int32, fallback: NSHapticFeedbackManager.FeedbackPattern) {
-        if !ESHapticActuate(id) {
+    private static func fire(_ id: Int32, on device: Int32, fallback: NSHapticFeedbackManager.FeedbackPattern) {
+        if !ESHapticActuate(device, id) {
             NSHapticFeedbackManager.defaultPerformer.perform(fallback, performanceTime: .now)
         }
     }

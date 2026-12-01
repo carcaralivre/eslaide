@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpAccessibility()
         Dimmer.reapplyAll()
         Updater.shared.start()
+        Onboarding.shared.showIfNeeded()
 
         // A monitor was plugged in or out: work out each display's brightness method again.
         NotificationCenter.default.addObserver(
@@ -45,14 +46,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Ask once for Accessibility, then keep checking until it is granted so the
-    /// system HUD and pointer blocking switch on without a relaunch.
+    /// Ask for Accessibility (through the welcome window on first launch), then
+    /// keep checking until it is granted so the system HUD and pointer blocking
+    /// switch on without a relaunch.
     private func setUpAccessibility() {
         if MediaKeys.trusted {
             PointerBlocker.installIfPossible()
             return
         }
-        MediaKeys.requestPermission()
+        // On first launch the welcome window explains it and asks instead.
+        if Settings.shared.onboarded { MediaKeys.requestPermission() }
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { timer in
             guard MediaKeys.trusted else { return }
             timer.invalidate()

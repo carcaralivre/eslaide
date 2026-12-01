@@ -14,6 +14,8 @@ static int (*pMTDeviceStart)(MTDeviceRef, int);
 static int (*pMTDeviceStop)(MTDeviceRef);
 static bool (*pMTDeviceIsBuiltIn)(MTDeviceRef);
 static int32_t (*pMTDeviceGetDeviceID)(MTDeviceRef, uint64_t *);
+static int32_t (*pMTDeviceGetFamilyID)(MTDeviceRef, int32_t *);
+static int32_t (*pMTDeviceGetSensorSurfaceDimensions)(MTDeviceRef, int32_t *, int32_t *);
 
 static CFTypeRef (*pMTActuatorCreateFromDeviceID)(uint64_t);
 static int32_t (*pMTActuatorOpen)(CFTypeRef);
@@ -24,10 +26,14 @@ static int (*pDSGetBrightness)(uint32_t, float *);
 static int (*pDSSetBrightness)(uint32_t, float);
 static void (*pDSBrightnessChanged)(uint32_t, double);
 
+#define ES_MAX_DEVICES 8
+
 static bool loaded = false;
 static CFMutableArrayRef devices = NULL;
-static CFMutableArrayRef started = NULL;
-static CFTypeRef actuator = NULL;
+static MTDeviceRef started[ES_MAX_DEVICES];
+static bool startedBuiltIn[ES_MAX_DEVICES];
+static CFTypeRef actuators[ES_MAX_DEVICES];
+static _Atomic int32_t startedCount = 0;
 static _Atomic(ESFrameHandler) frameHandler = NULL;
 
 static void load(void) {
@@ -43,6 +49,8 @@ static void load(void) {
         pMTDeviceStop = dlsym(mt, "MTDeviceStop");
         pMTDeviceIsBuiltIn = dlsym(mt, "MTDeviceIsBuiltIn");
         pMTDeviceGetDeviceID = dlsym(mt, "MTDeviceGetDeviceID");
+        pMTDeviceGetFamilyID = dlsym(mt, "MTDeviceGetFamilyID");
+        pMTDeviceGetSensorSurfaceDimensions = dlsym(mt, "MTDeviceGetSensorSurfaceDimensions");
         pMTActuatorCreateFromDeviceID = dlsym(mt, "MTActuatorCreateFromDeviceID");
         pMTActuatorOpen = dlsym(mt, "MTActuatorOpen");
         pMTActuatorClose = dlsym(mt, "MTActuatorClose");
@@ -58,23 +66,43 @@ static void load(void) {
 }
 
 static int contactCallback(MTDeviceRef device, ESTouch *touches, int count, double timestamp, int frame) {
-    (void)device; (void)frame;
+    (void)frame;
     ESFrameHandler handler = atomic_load(&frameHandler);
-    if (handler) handler(touches, count, timestamp);
+    if (!handler) return 0;
+    int32_t n = atomic_load(&startedCount);
+    for (int32_t i = 0; i < n; i++) {
+        if (started[i] == device) {
+            handler(i, touches, count, timestamp);
+            break;
+        }
+    }
     return 0;
 }
 
-static void openActuator(MTDeviceRef device) {
-    if (actuator || !pMTDeviceGetDeviceID || !pMTActuatorCreateFromDeviceID || !pMTActuatorOpen) return;
-    uint64_t deviceID = 0;
-    if (pMTDeviceGetDeviceID(device, &deviceID) != 0 || deviceID == 0) return;
-    CFTypeRef a = pMTActuatorCreateFromDeviceID(deviceID);
-    if (!a) return;
-    if (pMTActuatorOpen(a) == 0) {
-        actuator = a;
-    } else {
-        CFRelease(a);
+/// Trackpads are wider than tall; a Magic Mouse's touch surface is taller than wide.
+static bool isTrackpad(MTDeviceRef device) {
+    if (pMTDeviceIsBuiltIn && pMTDeviceIsBuiltIn(device)) return true;
+    if (pMTDeviceGetSensorSurfaceDimensions) {
+        int32_t w = 0, h = 0;
+        if (pMTDeviceGetSensorSurfaceDimensions(device, &w, &h) == 0 && w > 0 && h > 0) return w > h;
     }
+    if (pMTDeviceGetFamilyID) {
+        int32_t family = 0;
+        // 112/113: Magic Mouse.
+        if (pMTDeviceGetFamilyID(device, &family) == 0) return family != 112 && family != 113;
+    }
+    return false;
+}
+
+static CFTypeRef openActuator(MTDeviceRef device) {
+    if (!pMTDeviceGetDeviceID || !pMTActuatorCreateFromDeviceID || !pMTActuatorOpen) return NULL;
+    uint64_t deviceID = 0;
+    if (pMTDeviceGetDeviceID(device, &deviceID) != 0 || deviceID == 0) return NULL;
+    CFTypeRef a = pMTActuatorCreateFromDeviceID(deviceID);
+    if (!a) return NULL;
+    if (pMTActuatorOpen(a) == 0) return a;
+    CFRelease(a);
+    return NULL;
 }
 
 int32_t ESMultitouchStart(ESFrameHandler handler) {
@@ -82,49 +110,68 @@ int32_t ESMultitouchStart(ESFrameHandler handler) {
     ESMultitouchStop();
     if (!pMTDeviceCreateList || !pMTRegisterContactFrameCallback || !pMTDeviceStart) return 0;
 
-    atomic_store(&frameHandler, handler);
     devices = pMTDeviceCreateList();
     if (!devices) return 0;
-    started = CFArrayCreateMutable(kCFAllocatorDefault, 0, NULL);
 
-    CFIndex n = CFArrayGetCount(devices);
-    for (CFIndex i = 0; i < n; i++) {
+    int32_t n = 0;
+    CFIndex total = CFArrayGetCount(devices);
+    for (CFIndex i = 0; i < total && n < ES_MAX_DEVICES; i++) {
         MTDeviceRef device = (MTDeviceRef)CFArrayGetValueAtIndex(devices, i);
-        if (pMTDeviceIsBuiltIn && !pMTDeviceIsBuiltIn(device)) continue;
-        pMTRegisterContactFrameCallback(device, contactCallback);
-        pMTDeviceStart(device, 0);
-        CFArrayAppendValue(started, device);
-        openActuator(device);
+        if (!isTrackpad(device)) continue;
+        started[n] = device;
+        startedBuiltIn[n] = pMTDeviceIsBuiltIn ? pMTDeviceIsBuiltIn(device) : true;
+        actuators[n] = openActuator(device);
+        n++;
     }
-    return (int32_t)CFArrayGetCount(started);
+    atomic_store(&startedCount, n);
+    atomic_store(&frameHandler, handler);
+    for (int32_t i = 0; i < n; i++) {
+        pMTRegisterContactFrameCallback(started[i], contactCallback);
+        pMTDeviceStart(started[i], 0);
+    }
+    return n;
 }
 
 void ESMultitouchStop(void) {
     atomic_store(&frameHandler, NULL);
-    if (started) {
-        CFIndex n = CFArrayGetCount(started);
-        for (CFIndex i = 0; i < n; i++) {
-            MTDeviceRef device = (MTDeviceRef)CFArrayGetValueAtIndex(started, i);
-            if (pMTUnregisterContactFrameCallback) pMTUnregisterContactFrameCallback(device, contactCallback);
-            if (pMTDeviceStop) pMTDeviceStop(device);
+    int32_t n = atomic_load(&startedCount);
+    for (int32_t i = 0; i < n; i++) {
+        if (pMTUnregisterContactFrameCallback) pMTUnregisterContactFrameCallback(started[i], contactCallback);
+        if (pMTDeviceStop) pMTDeviceStop(started[i]);
+        if (actuators[i]) {
+            if (pMTActuatorClose) pMTActuatorClose(actuators[i]);
+            CFRelease(actuators[i]);
+            actuators[i] = NULL;
         }
-        CFRelease(started);
-        started = NULL;
+        started[i] = NULL;
     }
-    if (actuator) {
-        if (pMTActuatorClose) pMTActuatorClose(actuator);
-        CFRelease(actuator);
-        actuator = NULL;
-    }
+    atomic_store(&startedCount, 0);
     if (devices) {
         CFRelease(devices);
         devices = NULL;
     }
 }
 
-bool ESHapticActuate(int32_t actuationID) {
-    if (!actuator || !pMTActuatorActuate) return false;
-    return pMTActuatorActuate(actuator, actuationID, 0, 0.0f, 0.0f) == 0;
+bool ESMultitouchIsBuiltIn(int32_t device) {
+    if (device < 0 || device >= atomic_load(&startedCount)) return false;
+    return startedBuiltIn[device];
+}
+
+int32_t ESMultitouchDeviceCount(void) {
+    load();
+    if (!pMTDeviceCreateList) return 0;
+    CFMutableArrayRef list = pMTDeviceCreateList();
+    if (!list) return 0;
+    int32_t n = (int32_t)CFArrayGetCount(list);
+    CFRelease(list);
+    return n;
+}
+
+bool ESHapticActuate(int32_t device, int32_t actuationID) {
+    if (device < 0 || device >= atomic_load(&startedCount)) return false;
+    CFTypeRef a = actuators[device];
+    if (!a || !pMTActuatorActuate) return false;
+    return pMTActuatorActuate(a, actuationID, 0, 0.0f, 0.0f) == 0;
 }
 
 bool ESBrightnessGet(uint32_t displayID, float *value) {

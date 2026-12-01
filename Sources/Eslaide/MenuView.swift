@@ -64,9 +64,8 @@ struct MenuView: View {
             }
             Spacer()
             Toggle("", isOn: $settings.enabled)
-                .toggleStyle(.switch)
+                .toggleStyle(CapsuleSwitchStyle(width: 46, height: 26))
                 .labelsHidden()
-                .tint(Control.volume.tint)
         }
     }
 
@@ -75,7 +74,7 @@ struct MenuView: View {
             Circle()
                 .fill(state.trackpadCount > 0 ? Color(hex: 0x34C77B) : Color(hex: 0xFF6A5C))
                 .frame(width: 7, height: 7)
-            Text(state.trackpadCount > 0 ? "Trackpad conectado" : "Trackpad não encontrado")
+            Text(trackpadStatus)
                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -147,6 +146,14 @@ struct MenuView: View {
                 .controlSize(.small)
                 .tint(Control.volume.tint)
                 .padding(.leading, 34)
+            SettingRow(symbol: "gauge.with.dots.needle.67percent", color: Color(hex: 0xFF9F0A), title: "Sensibilidade") {
+                Text(settings.sensitivityTitle)
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $settings.sensitivity, in: 0...1)
+                .controlSize(.small)
+                .tint(Control.volume.tint)
+                .padding(.leading, 34)
             Caption("O brilho muda a tela onde está o cursor. Em monitores que não aceitam controle, a imagem é escurecida.")
         }
 
@@ -181,6 +188,9 @@ struct MenuView: View {
             SettingRow(symbol: "power", color: Color(hex: 0x34C77B), title: "Abrir ao iniciar o Mac") {
                 SmallSwitch(isOn: $settings.launchAtLogin)
             }
+            SettingRow(symbol: "sparkles", color: Color(hex: 0xBF5AF2), title: "Introdução") {
+                PillButton(title: "Ver de novo") { Onboarding.shared.show() }
+            }
             SettingRow(symbol: "arrow.triangle.2.circlepath", color: Color(hex: 0x5E5CE6), title: "Atualizar sozinho") {
                 SmallSwitch(isOn: $settings.autoUpdate)
             }
@@ -193,6 +203,14 @@ struct MenuView: View {
                     PillButton(title: "Procurar agora") { updater.check(userInitiated: true) }
                 }
             }
+        }
+    }
+
+    private var trackpadStatus: String {
+        switch state.trackpadCount {
+        case 0: return "Trackpad não encontrado"
+        case 1: return "Trackpad conectado"
+        default: return "\(state.trackpadCount) trackpads conectados"
         }
     }
 
@@ -319,10 +337,37 @@ struct SmallSwitch: View {
 
     var body: some View {
         Toggle("", isOn: $isOn)
-            .toggleStyle(.switch)
-            .controlSize(.small)
+            .toggleStyle(CapsuleSwitchStyle())
             .labelsHidden()
-            .tint(Control.volume.tint)
+    }
+}
+
+/// A rounded switch in the app's gradient, drawn by SwiftUI so it looks the
+/// same in the panel, in screenshots and whether or not the app is active.
+struct CapsuleSwitchStyle: ToggleStyle {
+    var width: CGFloat = 36
+    var height: CGFloat = 21
+
+    func makeBody(configuration: Configuration) -> some View {
+        let knob = height - 4
+        ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+            Capsule()
+                .fill(configuration.isOn ? AnyShapeStyle(Control.volume.gradient) : AnyShapeStyle(.primary.opacity(0.16)))
+                .shadow(color: configuration.isOn ? Control.volume.tint.opacity(0.35) : .clear, radius: 4, y: 1)
+            Circle()
+                .fill(.white)
+                .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                .frame(width: knob, height: knob)
+                .padding(2)
+        }
+        .frame(width: width, height: height)
+        .contentShape(Capsule())
+        .onTapGesture {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { configuration.isOn.toggle() }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(configuration.isOn ? "Ligado" : "Desligado")
+        .accessibilityAddTraits(.isButton)
     }
 }
 

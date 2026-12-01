@@ -30,14 +30,24 @@ typedef struct {
     float density;
 } ESTouch;
 
-typedef void (*ESFrameHandler)(const ESTouch *touches, int32_t count, double timestamp);
+/// `device` is the index of the trackpad the frame came from (see ESMultitouchStart).
+typedef void (*ESFrameHandler)(int32_t device, const ESTouch *touches, int32_t count, double timestamp);
 
-/// Starts listening to every built-in trackpad. Returns the number of devices started.
+/// Starts listening to every trackpad: the built-in one and any Magic Trackpad.
+/// Mice with touch surfaces (Magic Mouse) are skipped. Returns the number of
+/// trackpads started; they are numbered 0…n-1 in the frame handler.
 int32_t ESMultitouchStart(ESFrameHandler handler);
 void ESMultitouchStop(void);
 
-/// Fires the trackpad's Taptic Engine. Returns false if no actuator is available.
-bool ESHapticActuate(int32_t actuationID);
+/// Whether trackpad `device` is the built-in one.
+bool ESMultitouchIsBuiltIn(int32_t device);
+
+/// Number of multitouch devices macOS currently knows about (any kind), to
+/// notice a trackpad being connected or disconnected.
+int32_t ESMultitouchDeviceCount(void);
+
+/// Fires the Taptic Engine of trackpad `device`. Returns false if it has none.
+bool ESHapticActuate(int32_t device, int32_t actuationID);
 
 /// Built-in display brightness, 0…1.
 bool ESBrightnessGet(uint32_t displayID, float *value);

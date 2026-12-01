@@ -53,8 +53,13 @@ enum HUDReplacementApps {
         "com.vorssaint.utils": "Vorssaint",
     ]
 
+    /// Set by the README image generator so screenshots don't depend on what
+    /// happens to be running on this Mac.
+    static var ignoreRunning = false
+
     /// Name of the first such app that is running, if any.
     static var running: String? {
+        if ignoreRunning { return nil }
         for app in NSWorkspace.shared.runningApplications {
             if let id = app.bundleIdentifier, let name = known[id] { return name }
         }
@@ -115,6 +120,23 @@ final class Settings: ObservableObject {
     @Published var topAction: EdgeAction { didSet { defaults.set(topAction.rawValue, forKey: "topAction") } }
     /// Download and install new versions from GitHub on its own.
     @Published var autoUpdate: Bool { didSet { defaults.set(autoUpdate, forKey: "autoUpdate") } }
+    /// 0 = slow (long slide for 0 → 100 %), 1 = fast (short slide).
+    @Published var sensitivity: Double { didSet { defaults.set(sensitivity, forKey: "sensitivity") } }
+    /// Whether the welcome window has been shown.
+    @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
+
+    /// Fraction of the trackpad height a side-edge slide needs to go 0 → 100 %.
+    var verticalTravel: Float { Float(0.9 - 0.55 * sensitivity) }
+    /// Same for the top edge (the trackpad is wider, so a bit less).
+    var horizontalTravel: Float { verticalTravel * 0.83 }
+
+    var sensitivityTitle: String {
+        switch sensitivity {
+        case ..<0.3: return "Lenta"
+        case ..<0.7: return "Normal"
+        default: return "Rápida"
+        }
+    }
 
     func action(for edge: Edge) -> EdgeAction {
         switch edge {
@@ -173,6 +195,8 @@ final class Settings: ObservableObject {
             "rightAction": EdgeAction.volume.rawValue,
             "topAction": EdgeAction.keyboard.rawValue,
             "autoUpdate": true,
+            "sensitivity": 0.55,
+            "onboarded": false,
         ])
         enabled = defaults.bool(forKey: "enabled")
         hapticsEnabled = defaults.bool(forKey: "hapticsEnabled")
@@ -184,6 +208,8 @@ final class Settings: ObservableObject {
         rightAction = EdgeAction(rawValue: defaults.integer(forKey: "rightAction")) ?? .volume
         topAction = EdgeAction(rawValue: defaults.integer(forKey: "topAction")) ?? .keyboard
         autoUpdate = defaults.bool(forKey: "autoUpdate")
+        sensitivity = defaults.double(forKey: "sensitivity")
+        onboarded = defaults.bool(forKey: "onboarded")
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 }

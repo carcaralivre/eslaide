@@ -1,4 +1,5 @@
 import AppKit
+import IOKit
 import MTBridge
 
 /// Live state shown in the menu bar panel.
@@ -17,7 +18,11 @@ final class AppState: ObservableObject {
     /// Accessibility permission: needed for the system HUD and to hold the pointer still.
     @Published var accessibilityGranted = MediaKeys.trusted
 
+    /// Set by the README image generator so demo levels aren't overwritten.
+    var frozen = false
+
     func refresh() {
+        guard !frozen else { return }
         if let v = SystemVolume.current() {
             volume = Double(v.level)
             muted = v.muted
@@ -78,9 +83,6 @@ final class TouchEngine {
 
     /// Steps across the full range, like the keyboard keys.
     private let steps = 16.0
-    /// Fraction of the trackpad that covers 0 → 100 %.
-    private let verticalTravel: Float = 0.6
-    private let horizontalTravel: Float = 0.5
     /// The trackpad is wider than tall: the top edge gets a taller band so it
     /// feels as wide as the side edges under the finger.
     private let topBandScale: Float = 1.6
@@ -101,6 +103,8 @@ final class TouchEngine {
         let id: Int32
         let edge: Edge
         let control: Control
+        /// Trackpad the slide is on, for haptics.
+        let device: Int32
         var anchor: Float
         var anchorValue: Double
         var lastStep: Int
@@ -118,7 +122,11 @@ final class TouchEngine {
     }
 
     private var phase: Phase = .idle
+    /// The trackpad the current touch sequence is on; frames from others are ignored.
+    private var activeDevice: Int32?
     private var lastFrame = Date()
+    private var restartWork: DispatchWorkItem?
+    private var notifyPort: IONotificationPortRef?
     private var watchdog: Timer?
 
     private let state = AppState.shared
@@ -128,26 +136,67 @@ final class TouchEngine {
 
     func start() {
         CursorLock.prepare()
-        let count = ESMultitouchStart { touches, count, _ in
-            guard let touches else { return }
+        let count = ESMultitouchStart { device, touches, count, _ in
             var fingers: [Finger] = []
-            fingers.reserveCapacity(Int(count))
-            for i in 0..<Int(count) {
-                let t = touches[i]
-                // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
-                guard t.state == 3 || t.state == 4 else { continue }
-                fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y))
+            if let touches {
+                fingers.reserveCapacity(Int(count))
+                for i in 0..<Int(count) {
+                    let t = touches[i]
+                    // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
+                    guard t.state == 3 || t.state == 4 else { continue }
+                    fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y))
+                }
             }
-            DispatchQueue.main.async { TouchEngine.shared.handle(fingers) }
+            DispatchQueue.main.async { TouchEngine.shared.handle(device: device, fingers) }
         }
         state.trackpadCount = Int(count)
-        NSLog("Eslaide: listening to \(count) built-in trackpad(s)")
+        let external = (0..<count).filter { !ESMultitouchIsBuiltIn($0) }.count
+        DebugLog.write("listening to \(count) trackpad(s), \(external) external")
+        watchForTrackpads()
     }
 
     func restart() {
         finishSlide()
         phase = .idle
+        activeDevice = nil
         start()
+    }
+
+    /// Restarts listening when a trackpad (like a Magic Trackpad) connects or
+    /// disconnects. Debounced: a Bluetooth trackpad can appear in several steps.
+    private func scheduleRestart() {
+        restartWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isSliding else { self?.scheduleRestart(); return }
+            self.restart()
+        }
+        restartWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func watchForTrackpads() {
+        guard notifyPort == nil, let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        notifyPort = port
+        IONotificationPortSetDispatchQueue(port, .main)
+
+        let callback: IOServiceMatchingCallback = { _, iterator in
+            TouchEngine.drain(iterator)
+            TouchEngine.shared.scheduleRestart()
+        }
+        for type in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var iterator: io_iterator_t = 0
+            if IOServiceAddMatchingNotification(port, type, IOServiceMatching("AppleMultitouchDevice"),
+                                                callback, nil, &iterator) == KERN_SUCCESS {
+                // Arms the notification; the devices already present are skipped.
+                TouchEngine.drain(iterator)
+            }
+        }
+    }
+
+    private static func drain(_ iterator: io_iterator_t) {
+        while case let entry = IOIteratorNext(iterator), entry != 0 {
+            IOObjectRelease(entry)
+        }
     }
 
     func stop() {
@@ -162,17 +211,22 @@ final class TouchEngine {
 
     // MARK: Frames
 
-    private func handle(_ fingers: [Finger]) {
+    private func handle(device: Int32, _ fingers: [Finger]) {
+        // One trackpad at a time: while a touch is in progress on one, the
+        // others (and their empty frames) don't count.
+        if let activeDevice, activeDevice != device { return }
         lastFrame = Date()
 
         if fingers.isEmpty {
             finishSlide()
             phase = .idle
+            activeDevice = nil
             return
         }
 
         switch phase {
         case .idle:
+            activeDevice = device
             guard settings.enabled, fingers.count == 1, let f = fingers.first else {
                 phase = .ignored
                 return
@@ -255,7 +309,8 @@ final class TouchEngine {
 
         CursorLock.lock(at: cursor)
         let coordinate = edge.isVertical ? finger.y : finger.x
-        phase = .sliding(Slide(id: finger.id, edge: edge, control: control, anchor: coordinate,
+        phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
+                               anchor: coordinate,
                                anchorValue: value, lastStep: Int((value * steps).rounded()),
                                usesKeys: usesKeys, display: display))
         state.activeEdge = edge
@@ -266,7 +321,8 @@ final class TouchEngine {
     private func update(_ slide: Slide, finger: Finger) {
         var slide = slide
         let coordinate = slide.edge.isVertical ? finger.y : finger.x
-        let travel = slide.edge.isVertical ? verticalTravel : horizontalTravel
+        // Fraction of the trackpad that covers 0 → 100 %, from the sensitivity setting.
+        let travel = slide.edge.isVertical ? settings.verticalTravel : settings.horizontalTravel
         var raw = slide.anchorValue + Double((coordinate - slide.anchor) / travel)
 
         // Pushing past either end re-anchors, so reversing responds at once.
@@ -288,9 +344,9 @@ final class TouchEngine {
                           feedback: slide.control == .volume && settings.volumeSound)
             }
             if step == 0 || step == Int(steps) {
-                Haptics.limit()
+                Haptics.limit(on: slide.device)
             } else {
-                Haptics.tick()
+                Haptics.tick(on: slide.device)
             }
             slide.lastStep = step
         }
@@ -323,6 +379,7 @@ final class TouchEngine {
             if Date().timeIntervalSince(self.lastFrame) > 0.6 {
                 self.finishSlide()
                 self.phase = .idle
+                self.activeDevice = nil
             }
         }
     }

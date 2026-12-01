@@ -31,13 +31,13 @@ final class AppState: ObservableObject {
 
     /// Sets a level directly (no HUD). With `applyToSystem: false` only the
     /// displayed value changes, for when the system keys already did the work.
-    func set(_ control: Control, to value: Double, applyToSystem: Bool = true) {
+    func set(_ control: Control, to value: Double, applyToSystem: Bool = true, feedback: Bool = false) {
         let v = max(0, min(1, value))
         switch control {
         case .volume:
             volume = v
             muted = v <= 0.001
-            if applyToSystem { SystemVolume.set(Float(v)) }
+            if applyToSystem { SystemVolume.set(Float(v), feedback: feedback) }
         case .brightness:
             brightness = v
             if applyToSystem { SystemBrightness.set(Float(v)) }
@@ -79,6 +79,8 @@ final class TouchEngine {
     }
 
     private var phase: Phase = .idle
+    /// Decided when a slide starts: press system keys, or set levels directly.
+    private var slideUsesKeys = false
     private var lastFrame = Date()
     private var watchdog: Timer?
 
@@ -174,8 +176,9 @@ final class TouchEngine {
     private func beginSlide(control: Control, finger: Finger, cursor: CGPoint) {
         state.refresh()
         state.accessibilityGranted = MediaKeys.trusted
+        slideUsesKeys = state.accessibilityGranted && settings.usesSystemKeys
         // The keys unmute at the stored level, so start from there in key mode.
-        let value = state.accessibilityGranted && control == .volume ? state.volume : state.value(of: control)
+        let value = slideUsesKeys && control == .volume ? state.volume : state.value(of: control)
         CursorLock.lock(at: cursor)
         phase = .sliding(id: finger.id, control: control, anchorY: finger.y, anchorValue: value,
                          lastStep: Int((value * steps).rounded()))
@@ -199,12 +202,12 @@ final class TouchEngine {
         let step = Int((raw * steps).rounded())
         if step != lastStep {
             let value = Double(step) / steps
-            if state.accessibilityGranted {
+            if slideUsesKeys {
                 // The system moves the level one step per key and shows its own HUD.
                 MediaKeys.press(control, up: step > lastStep, times: abs(step - lastStep))
                 state.set(control, to: value, applyToSystem: false)
             } else {
-                state.set(control, to: value)
+                state.set(control, to: value, feedback: settings.volumeSound)
             }
             if step == 0 || step == Int(steps) {
                 Haptics.limit()
@@ -213,6 +216,7 @@ final class TouchEngine {
             }
         }
 
+        CursorLock.hold()
         state.fingerY = Double(finger.y)
         phase = .sliding(id: id, control: control, anchorY: anchorY, anchorValue: anchorValue, lastStep: step)
     }

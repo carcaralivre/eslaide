@@ -47,7 +47,8 @@ enum MediaKeys {
 }
 
 /// Swallows pointer movement while a slide is in progress, wherever the finger
-/// wanders on the trackpad. Needs Accessibility permission.
+/// wanders on the trackpad, so nothing under the hidden pointer reacts.
+/// Needs Accessibility permission.
 enum PointerBlocker {
     private static var tap: CFMachPort?
 
@@ -66,7 +67,10 @@ enum PointerBlocker {
                     PointerBlocker.reenable()
                     return Unmanaged.passUnretained(event)
                 }
-                return CursorLock.isLocked ? nil : Unmanaged.passUnretained(event)
+                guard CursorLock.isLocked else { return Unmanaged.passUnretained(event) }
+                // Swallow the move so apps don't react, and put the pointer back.
+                CursorLock.hold()
+                return nil
             },
             userInfo: nil)
         else { return }

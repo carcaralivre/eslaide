@@ -18,6 +18,7 @@ enum SystemVolume {
     private static let queue = DispatchQueue(label: "eslaide.volume", qos: .userInteractive)
     private static let lock = NSLock()
     private static var pending: Float?
+    private static var feedbackPending = false
 
     static func current() -> (level: Float, muted: Bool)? {
         guard let device = defaultOutputDevice() else { return nil }
@@ -27,23 +28,30 @@ enum SystemVolume {
         return (level, muted)
     }
 
-    static func set(_ level: Float) {
+    /// - Parameter feedback: play the volume "pop" once the new level is applied.
+    static func set(_ level: Float, feedback: Bool = false) {
         lock.lock()
         let alreadyQueued = pending != nil
         pending = level
+        if feedback { feedbackPending = true }
         lock.unlock()
         guard !alreadyQueued else { return }
 
         queue.async {
             lock.lock()
             let value = pending
+            let playFeedback = feedbackPending
             pending = nil
+            feedbackPending = false
             lock.unlock()
             guard let value, let device = defaultOutputDevice() else { return }
             if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value) {
                 setFloat(device, kAudioDevicePropertyVolumeScalar, value)
             }
             setUInt32(device, kAudioDevicePropertyMute, value <= 0.001 ? 1 : 0)
+            if playFeedback && value > 0.001 {
+                DispatchQueue.main.async { VolumeFeedback.play() }
+            }
         }
     }
 
@@ -98,6 +106,22 @@ enum SystemVolume {
     }
 }
 
+/// The same "pop" macOS plays when you press a volume key.
+enum VolumeFeedback {
+    private static let sound = NSSound(
+        contentsOfFile: "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff",
+        byReference: true)
+    private static var lastPlayed = Date.distantPast
+
+    static func play() {
+        // Fast slides cross several steps in a blink; keep it to a tidy click rate.
+        guard Date().timeIntervalSince(lastPlayed) > 0.08, let sound else { return }
+        lastPlayed = Date()
+        sound.stop()
+        sound.play()
+    }
+}
+
 // MARK: - Brightness
 
 enum SystemBrightness {
@@ -147,8 +171,14 @@ enum Haptics {
 // MARK: - Cursor
 
 /// Keeps the pointer hidden and still while a finger slides along an edge.
+///
+/// A background app can't reliably detach the pointer from the trackpad, so the
+/// finger still moves it under the hood. To keep it put, the pointer is pinned:
+/// it is moved back to where the slide started on every trackpad frame, and
+/// once more when the finger lifts.
 enum CursorLock {
     private(set) static var isLocked = false
+    private static var pinned: CGPoint = .zero
 
     static func prepare() {
         ESCursorAllowBackgroundHide()
@@ -162,13 +192,24 @@ enum CursorLock {
     static func lock(at point: CGPoint) {
         guard !isLocked else { return }
         isLocked = true
-        CGWarpMouseCursorPosition(point)
+        pinned = point
         CGAssociateMouseAndMouseCursorPosition(0)
+        CGWarpMouseCursorPosition(point)
         CGDisplayHideCursor(CGMainDisplayID())
+    }
+
+    /// Call on every frame of a slide: undoes any movement the finger caused.
+    static func hold() {
+        guard isLocked else { return }
+        let current = position
+        if abs(current.x - pinned.x) > 0.5 || abs(current.y - pinned.y) > 0.5 {
+            CGWarpMouseCursorPosition(pinned)
+        }
     }
 
     static func unlock() {
         guard isLocked else { return }
+        CGWarpMouseCursorPosition(pinned)
         isLocked = false
         CGAssociateMouseAndMouseCursorPosition(1)
         CGDisplayShowCursor(CGMainDisplayID())

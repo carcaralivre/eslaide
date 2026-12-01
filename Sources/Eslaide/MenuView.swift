@@ -106,6 +106,36 @@ struct MenuView: View {
 
         Divider().padding(.leading, 34)
 
+        SettingRow(symbol: "rectangle.inset.topright.filled", color: Color(hex: 0x0A84FF), title: "Aviso na tela") {
+            EmptyView()
+        }
+        Picker("", selection: $settings.hudMode) {
+            ForEach(HUDMode.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.leading, 34)
+        Text(hudCaption)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 34)
+
+        Divider().padding(.leading, 34)
+
+        SettingRow(symbol: "speaker.wave.2.fill", color: Color(hex: 0x30B0C7), title: "Som ao mudar o volume") {
+            Toggle("", isOn: $settings.volumeSound)
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .tint(Control.volume.tint)
+        }
+        Text("Quando o aviso é do macOS, o som segue o ajuste do próprio sistema.")
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 34)
+
+        Divider().padding(.leading, 34)
+
         SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x7B5CFF), title: "Largura da borda") {
             Text("\(Int((settings.edgeWidth * 100).rounded()))%")
                 .monospacedDigit()
@@ -122,6 +152,18 @@ struct MenuView: View {
             Toggle("", isOn: $settings.launchAtLogin)
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 .tint(Control.volume.tint)
+        }
+    }
+
+    private var hudCaption: String {
+        switch settings.hudMode {
+        case .automatic:
+            if let app = HUDReplacementApps.running { return "Usando o aviso do \(app)." }
+            return "Usando o aviso do macOS. Se o Vorssaint estiver aberto, usa o dele."
+        case .system:
+            return "Sempre o aviso padrão do Mac."
+        case .otherApp:
+            return "Muda o nível direto e deixa outro app mostrar o aviso."
         }
     }
 

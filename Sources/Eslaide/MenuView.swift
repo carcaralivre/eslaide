@@ -3,32 +3,38 @@ import SwiftUI
 
 /// The rounded panel that drops down from the menu bar icon.
 struct MenuView: View {
+    enum Tab: String, CaseIterable { case home = "Início", settings = "Ajustes" }
+
     @ObservedObject var settings = Settings.shared
     @ObservedObject var state = AppState.shared
+    @ObservedObject var updater = Updater.shared
+    @State private var tab: Tab
     @State private var poll: Timer?
+
+    init(initialTab: Tab = .home) {
+        _tab = State(initialValue: initialTab)
+    }
 
     var body: some View {
         VStack(spacing: 14) {
             header
-            TrackpadDiagram(edgeWidth: settings.edgeWidth, enabled: settings.enabled,
-                            active: state.activeControl, fingerY: state.fingerY)
-            if !state.accessibilityGranted { permissionCard }
-            Card {
-                ControlSlider(control: .brightness, value: binding(.brightness))
-                ControlSlider(control: .volume, value: binding(.volume))
+            TabSwitcher(selection: $tab)
+            switch tab {
+            case .home: home
+            case .settings: settingsTab
             }
-            Card { settingsRows }
             footer
         }
         .padding(16)
-        .frame(width: 330)
+        .frame(width: 340)
         .fontDesign(.rounded)
+        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: tab)
         .onAppear {
             state.refresh()
             state.accessibilityGranted = MediaKeys.trusted
             poll?.invalidate()
             poll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-                if state.activeControl == nil { state.refresh() }
+                if state.activeEdge == nil { state.refresh() }
             }
         }
         .onDisappear {
@@ -42,7 +48,7 @@ struct MenuView: View {
                 set: { state.set(control, to: $0) })
     }
 
-    // MARK: Sections
+    // MARK: Header & footer
 
     private var header: some View {
         HStack(spacing: 11) {
@@ -64,95 +70,135 @@ struct MenuView: View {
         }
     }
 
+    private var footer: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(state.trackpadCount > 0 ? Color(hex: 0x34C77B) : Color(hex: 0xFF6A5C))
+                .frame(width: 7, height: 7)
+            Text(state.trackpadCount > 0 ? "Trackpad conectado" : "Trackpad não encontrado")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if case let .available(version) = updater.status, !settings.autoUpdate {
+                PillButton(title: "Atualizar para \(version)", prominent: true) { updater.install() }
+            }
+            PillButton(title: "Sair") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        }
+        .padding(.horizontal, 4)
+    }
+
+    // MARK: Home
+
+    @ViewBuilder
+    private var home: some View {
+        TrackpadDiagram(settings: settings, active: state.activeEdge, finger: state.finger)
+        if !state.accessibilityGranted { permissionCard }
+        Card {
+            ControlSlider(control: .brightness, value: binding(.brightness))
+            ControlSlider(control: .volume, value: binding(.volume))
+            if KeyboardBacklight.isAvailable {
+                ControlSlider(control: .keyboard, value: binding(.keyboard))
+            }
+        }
+    }
+
     private var permissionCard: some View {
         Card {
             SettingRow(symbol: "lock.open.fill", color: Color(hex: 0xFF9F0A), title: "Permitir Acessibilidade") {
                 EmptyView()
             }
-            Text("Para mostrar o aviso padrão do Mac e manter o ponteiro parado enquanto você desliza.")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
+            Caption("Para mostrar o aviso padrão do Mac e manter o ponteiro parado enquanto você desliza.")
+            PillButton(title: "Abrir Ajustes", prominent: true, wide: true) {
                 MediaKeys.requestPermission()
                 MediaKeys.openAccessibilitySettings()
-            } label: {
-                Text("Abrir Ajustes")
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Control.volume.gradient))
             }
-            .buttonStyle(.plain)
         }
     }
 
+    // MARK: Settings
+
     @ViewBuilder
-    private var settingsRows: some View {
-        SettingRow(symbol: "hand.tap.fill", color: Color(hex: 0xFF5C8A), title: "Vibração") {
-            Toggle("", isOn: $settings.hapticsEnabled)
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .tint(Control.volume.tint)
-        }
-        if settings.hapticsEnabled {
-            Picker("", selection: $settings.hapticStrength) {
-                ForEach(HapticStrength.allCases) { Text($0.title).tag($0) }
+    private var settingsTab: some View {
+        Card {
+            SectionTitle("Bordas")
+            ForEach(Edge.allCases) { edge in
+                SettingRow(symbol: edge.symbol, color: settings.action(for: edge).color, title: edge.title) {
+                    Picker("", selection: Binding(get: { settings.action(for: edge) },
+                                                  set: { settings.setAction($0, for: edge) })) {
+                        ForEach(EdgeAction.allCases) { action in
+                            if action != .keyboard || KeyboardBacklight.isAvailable {
+                                Text(action.title).tag(action)
+                            }
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.leading, 34)
-        }
-
-        Divider().padding(.leading, 34)
-
-        SettingRow(symbol: "rectangle.inset.topright.filled", color: Color(hex: 0x0A84FF), title: "Aviso na tela") {
-            EmptyView()
-        }
-        Picker("", selection: $settings.hudMode) {
-            ForEach(HUDMode.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(.leading, 34)
-        Text(hudCaption)
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 34)
-
-        Divider().padding(.leading, 34)
-
-        SettingRow(symbol: "speaker.wave.2.fill", color: Color(hex: 0x30B0C7), title: "Som ao mudar o volume") {
-            Toggle("", isOn: $settings.volumeSound)
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            Divider().padding(.leading, 34)
+            SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x8E8E93), title: "Largura da borda") {
+                Text("\(Int((settings.edgeWidth * 100).rounded()))%")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $settings.edgeWidth, in: Settings.edgeWidthRange, step: 0.01)
+                .controlSize(.small)
                 .tint(Control.volume.tint)
+                .padding(.leading, 34)
+            Caption("O brilho muda a tela onde está o cursor. Em monitores que não aceitam controle, a imagem é escurecida.")
         }
-        Text("Quando o aviso é do macOS, o som segue o ajuste do próprio sistema.")
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 34)
 
-        Divider().padding(.leading, 34)
-
-        SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x7B5CFF), title: "Largura da borda") {
-            Text("\(Int((settings.edgeWidth * 100).rounded()))%")
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+        Card {
+            SettingRow(symbol: "rectangle.inset.topright.filled", color: Color(hex: 0x0A84FF), title: "Aviso na tela") {
+                Picker("", selection: $settings.hudMode) {
+                    ForEach(HUDMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+            Caption(hudCaption)
+            Divider().padding(.leading, 34)
+            SettingRow(symbol: "speaker.wave.2.fill", color: Color(hex: 0x30B0C7), title: "Som ao mudar o volume") {
+                SmallSwitch(isOn: $settings.volumeSound)
+            }
         }
-        Slider(value: $settings.edgeWidth, in: Settings.edgeWidthRange, step: 0.01)
-            .controlSize(.small)
-            .tint(Control.volume.tint)
-            .padding(.leading, 34)
 
-        Divider().padding(.leading, 34)
-
-        SettingRow(symbol: "power", color: Color(hex: 0x34C77B), title: "Abrir ao iniciar o Mac") {
-            Toggle("", isOn: $settings.launchAtLogin)
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .tint(Control.volume.tint)
+        Card {
+            SettingRow(symbol: "hand.tap.fill", color: Color(hex: 0xFF5C8A), title: "Vibração") {
+                if settings.hapticsEnabled {
+                    Picker("", selection: $settings.hapticStrength) {
+                        ForEach(HapticStrength.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                SmallSwitch(isOn: $settings.hapticsEnabled)
+            }
+            SettingRow(symbol: "power", color: Color(hex: 0x34C77B), title: "Abrir ao iniciar o Mac") {
+                SmallSwitch(isOn: $settings.launchAtLogin)
+            }
+            SettingRow(symbol: "arrow.triangle.2.circlepath", color: Color(hex: 0x5E5CE6), title: "Atualizar sozinho") {
+                SmallSwitch(isOn: $settings.autoUpdate)
+            }
+            HStack {
+                Caption(updateCaption)
+                Spacer()
+                if case .available = updater.status {
+                    PillButton(title: "Instalar", prominent: true) { updater.install() }
+                } else if updater.status != .checking, !isInstalling {
+                    PillButton(title: "Procurar agora") { updater.check(userInitiated: true) }
+                }
+            }
         }
+    }
+
+    private var isInstalling: Bool {
+        if case .installing = updater.status { return true }
+        return false
     }
 
     private var hudCaption: String {
@@ -167,32 +213,63 @@ struct MenuView: View {
         }
     }
 
-    private var footer: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(state.trackpadCount > 0 ? Color(hex: 0x34C77B) : Color(hex: 0xFF6A5C))
-                .frame(width: 7, height: 7)
-            Text(state.trackpadCount > 0 ? "Trackpad conectado" : "Trackpad não encontrado")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Text("Sair")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(.primary.opacity(0.08)))
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("q")
+    private var updateCaption: String {
+        let current = "Versão \(Updater.currentVersion)"
+        switch updater.status {
+        case .idle: return current
+        case .checking: return "\(current) · procurando…"
+        case .upToDate: return "\(current) · em dia"
+        case let .available(v): return "\(current) · \(v) disponível"
+        case let .installing(v): return "Instalando \(v)…"
+        case let .failed(message): return message
         }
-        .padding(.horizontal, 4)
     }
 }
 
 // MARK: - Building blocks
+
+extension Edge {
+    var symbol: String {
+        switch self {
+        case .left: return "rectangle.lefthalf.inset.filled"
+        case .right: return "rectangle.righthalf.inset.filled"
+        case .top: return "rectangle.tophalf.inset.filled"
+        }
+    }
+}
+
+extension EdgeAction {
+    var color: Color { control?.tint ?? Color(hex: 0x8E8E93) }
+}
+
+struct TabSwitcher: View {
+    @Binding var selection: MenuView.Tab
+    @Namespace private var namespace
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(MenuView.Tab.allCases, id: \.self) { tab in
+                Text(tab.rawValue)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(selection == tab ? .primary : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background {
+                        if selection == tab {
+                            Capsule()
+                                .fill(.background.opacity(0.9))
+                                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                                .matchedGeometryEffect(id: "tab", in: namespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                    .onTapGesture { selection = tab }
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.primary.opacity(0.07)))
+    }
+}
 
 struct Card<Content: View>: View {
     @ViewBuilder var content: Content
@@ -209,6 +286,69 @@ struct Card<Content: View>: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(.primary.opacity(0.07), lineWidth: 1)
             )
+    }
+}
+
+struct SectionTitle: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+    }
+}
+
+struct Caption: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 34)
+    }
+}
+
+struct SmallSwitch: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle("", isOn: $isOn)
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .labelsHidden()
+            .tint(Control.volume.tint)
+    }
+}
+
+struct PillButton: View {
+    var title: String
+    var prominent = false
+    var wide = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .frame(maxWidth: wide ? .infinity : nil)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background {
+                    if prominent {
+                        Capsule().fill(Control.volume.gradient)
+                    } else {
+                        Capsule().fill(.primary.opacity(0.08))
+                    }
+                }
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -277,20 +417,26 @@ struct ControlSlider: View {
     }
 }
 
-/// Live picture of the trackpad: the two active edges, and the finger while sliding.
+/// Live picture of the trackpad: the active edges in their colours, and the
+/// finger while sliding.
 struct TrackpadDiagram: View {
-    var edgeWidth: Double
-    var enabled: Bool
-    var active: Control?
-    var fingerY: Double
+    @ObservedObject var settings: Settings
+    var active: Edge?
+    var finger: CGPoint
+
+    private let inset: CGFloat = 8
+    private let gap: CGFloat = 6
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let inset: CGFloat = 8
-            let zone = max(12, w * edgeWidth)
-            let zoneHeight = h - inset * 2
+            let zone = max(12, w * settings.edgeWidth)
+            let topZone = zone * 0.9
+            let sideTop = inset + (settings.topAction != .none ? topZone + gap : 0)
+            let sideHeight = h - inset - sideTop
+            let topStart = inset + (settings.leftAction != .none ? zone + gap : 0)
+            let topEnd = w - inset - (settings.rightAction != .none ? zone + gap : 0)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -299,61 +445,79 @@ struct TrackpadDiagram: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(.primary.opacity(0.1), lineWidth: 1)
 
-                edgeZone(.brightness, width: zone, height: zoneHeight)
-                    .position(x: inset + zone / 2, y: h / 2)
-                edgeZone(.volume, width: zone, height: zoneHeight)
-                    .position(x: w - inset - zone / 2, y: h / 2)
-
-                label(.brightness).position(x: inset + zone + 26, y: h / 2)
-                label(.volume).position(x: w - inset - zone - 26, y: h / 2)
+                if let c = settings.leftAction.control {
+                    zoneShape(c, edge: .left, width: zone, height: sideHeight)
+                        .position(x: inset + zone / 2, y: sideTop + sideHeight / 2)
+                    label(c).position(x: inset + zone + 30, y: sideTop + sideHeight / 2)
+                }
+                if let c = settings.rightAction.control {
+                    zoneShape(c, edge: .right, width: zone, height: sideHeight)
+                        .position(x: w - inset - zone / 2, y: sideTop + sideHeight / 2)
+                    label(c).position(x: w - inset - zone - 30, y: sideTop + sideHeight / 2)
+                }
+                if let c = settings.topAction.control {
+                    zoneShape(c, edge: .top, width: topEnd - topStart, height: topZone)
+                        .position(x: (topStart + topEnd) / 2, y: inset + topZone / 2)
+                    label(c).position(x: w / 2, y: inset + topZone + 22)
+                }
 
                 VStack(spacing: 3) {
                     Image(systemName: "hand.point.up.left.fill")
-                        .font(.system(size: 15))
-                    Text("Deslize para cima\nou para baixo")
+                        .font(.system(size: 14))
+                    Text("Deslize ao longo\nde uma borda")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .multilineTextAlignment(.center)
                 }
                 .foregroundStyle(.tertiary)
+                .offset(y: 16)
                 .opacity(active == nil ? 1 : 0.3)
 
-                if let active {
-                    let x = active == .brightness ? inset + zone / 2 : w - inset - zone / 2
-                    let y = inset + (1 - fingerY) * zoneHeight
+                if let active, let control = settings.action(for: active).control {
+                    let point: CGPoint = {
+                        switch active {
+                        case .left: return CGPoint(x: inset + zone / 2, y: sideTop + (1 - finger.y) * sideHeight)
+                        case .right: return CGPoint(x: w - inset - zone / 2, y: sideTop + (1 - finger.y) * sideHeight)
+                        case .top: return CGPoint(x: topStart + finger.x * (topEnd - topStart), y: inset + topZone / 2)
+                        }
+                    }()
                     Circle()
                         .fill(.white)
                         .frame(width: 16, height: 16)
-                        .shadow(color: active.tint, radius: 8)
-                        .shadow(color: active.tint.opacity(0.6), radius: 16)
-                        .position(x: x, y: y)
+                        .shadow(color: control.tint, radius: 8)
+                        .shadow(color: control.tint.opacity(0.6), radius: 16)
+                        .position(point)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
             .animation(.spring(response: 0.25, dampingFraction: 0.85), value: active)
-            .animation(.interactiveSpring(), value: fingerY)
-            .animation(.spring(response: 0.3), value: edgeWidth)
+            .animation(.interactiveSpring(), value: finger)
+            .animation(.spring(response: 0.3), value: settings.edgeWidth)
         }
-        .frame(height: 150)
-        .saturation(enabled ? 1 : 0)
-        .opacity(enabled ? 1 : 0.6)
+        .frame(height: 160)
+        .saturation(settings.enabled ? 1 : 0)
+        .opacity(settings.enabled ? 1 : 0.6)
     }
 
-    private func edgeZone(_ control: Control, width: CGFloat, height: CGFloat) -> some View {
+    private func zoneShape(_ control: Control, edge: Edge, width: CGFloat, height: CGFloat) -> some View {
         Capsule()
-            .fill(control.verticalGradient)
-            .opacity(active == control ? 1 : 0.75)
+            .fill(edge.isVertical ? control.verticalGradient : control.gradient)
+            .opacity(active == edge ? 1 : 0.75)
             .frame(width: width, height: height)
-            .shadow(color: control.tint.opacity(active == control ? 0.7 : 0.3), radius: active == control ? 10 : 5)
+            .shadow(color: control.tint.opacity(active == edge ? 0.7 : 0.3), radius: active == edge ? 10 : 5)
     }
 
     private func label(_ control: Control) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: control == .brightness ? "sun.max.fill" : "speaker.wave.2.fill")
-                .font(.system(size: 13, weight: .semibold))
+        VStack(spacing: 3) {
+            Image(systemName: control.symbol(for: 1))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(control.verticalGradient)
-            Text(control.title)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+            Text(control.shortTitle)
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
         }
     }
+}
+
+extension Control {
+    var shortTitle: String { self == .keyboard ? "Teclado" : title }
 }

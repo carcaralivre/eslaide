@@ -11,11 +11,13 @@ extension Color {
 }
 
 extension Control {
-    /// Warm for brightness, cool for volume — the same colours as the app icon.
+    /// Warm for brightness, cool for volume — the same colours as the app icon —
+    /// and mint for the keyboard light.
     var colors: [Color] {
         switch self {
         case .brightness: return [Color(hex: 0xFFD24A), Color(hex: 0xFF6A5C)]
         case .volume: return [Color(hex: 0x4FE0FF), Color(hex: 0x7B5CFF)]
+        case .keyboard: return [Color(hex: 0x9CF7C9), Color(hex: 0x1DB99F)]
         }
     }
 
@@ -38,6 +40,8 @@ extension Control {
             if value < 0.34 { return "speaker.wave.1.fill" }
             if value < 0.67 { return "speaker.wave.2.fill" }
             return "speaker.wave.3.fill"
+        case .keyboard:
+            return value < 0.34 ? "light.min" : "light.max"
         }
     }
 }

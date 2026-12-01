@@ -59,6 +59,7 @@ if [ "${1:-}" = "install" ]; then
   pkill -x Eslaide 2>/dev/null || true
   rm -rf /Applications/Eslaide.app
   cp -R "$APP" /Applications/
+  xattr -cr /Applications/Eslaide.app
   open /Applications/Eslaide.app
   echo "✓ Instalado em /Applications"
 fi

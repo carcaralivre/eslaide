@@ -7,11 +7,13 @@ final class AppState: ObservableObject {
 
     @Published var volume: Double = 0
     @Published var muted = false
+    /// Built-in display brightness (or the display being slid right now).
     @Published var brightness: Double = 0
+    @Published var keyboard: Double = 0
     @Published var trackpadCount = 0
-    /// The edge being slid right now, and where the finger is (0 bottom … 1 top).
-    @Published var activeControl: Control?
-    @Published var fingerY: Double = 0
+    /// The edge being slid right now, and where the finger is (0…1, origin bottom-left).
+    @Published var activeEdge: Edge?
+    @Published var finger = CGPoint(x: 0.5, y: 0.5)
     /// Accessibility permission: needed for the system HUD and to hold the pointer still.
     @Published var accessibilityGranted = MediaKeys.trusted
 
@@ -20,18 +22,27 @@ final class AppState: ObservableObject {
             volume = Double(v.level)
             muted = v.muted
         }
-        if let b = SystemBrightness.current() {
-            brightness = Double(b)
+        if let b = Displays.brightness(of: Displays.builtIn) {
+            brightness = b
+        }
+        if let k = KeyboardBacklight.level() {
+            keyboard = k
         }
     }
 
+    /// The level shown for a control, with volume reading 0 while muted.
     func value(of control: Control) -> Double {
-        control == .volume ? (muted ? 0 : volume) : brightness
+        switch control {
+        case .volume: return muted ? 0 : volume
+        case .brightness: return brightness
+        case .keyboard: return keyboard
+        }
     }
 
     /// Sets a level directly (no HUD). With `applyToSystem: false` only the
     /// displayed value changes, for when the system keys already did the work.
-    func set(_ control: Control, to value: Double, applyToSystem: Bool = true, feedback: Bool = false) {
+    func set(_ control: Control, to value: Double, display: CGDirectDisplayID? = nil,
+             applyToSystem: Bool = true, feedback: Bool = false) {
         let v = max(0, min(1, value))
         switch control {
         case .volume:
@@ -40,7 +51,10 @@ final class AppState: ObservableObject {
             if applyToSystem { SystemVolume.set(Float(v), feedback: feedback) }
         case .brightness:
             brightness = v
-            if applyToSystem { SystemBrightness.set(Float(v)) }
+            if applyToSystem { Displays.setBrightness(v, of: display ?? Displays.builtIn) }
+        case .keyboard:
+            keyboard = v
+            if applyToSystem { KeyboardBacklight.set(v) }
         }
     }
 }
@@ -55,32 +69,55 @@ struct Finger {
 /// Turns raw trackpad frames into edge slides.
 ///
 /// A slide only starts when a single finger lands inside an edge and then moves
-/// mostly up or down. Dragging the pointer onto an edge, swiping sideways, or
-/// using two fingers never changes anything. Once a slide has started it follows
-/// that finger anywhere on the trackpad until it lifts, and the pointer stays put.
+/// along it: up/down on the side edges, left/right on the top edge. Dragging the
+/// pointer onto an edge, moving across it, or using two fingers never changes
+/// anything. Once a slide has started it follows that finger anywhere on the
+/// trackpad until it lifts, and the pointer stays put.
 final class TouchEngine {
     static let shared = TouchEngine()
 
     /// Steps across the full range, like the keyboard keys.
     private let steps = 16.0
-    /// Fraction of the trackpad height that covers 0 → 100 %.
-    private let travel: Float = 0.6
-    /// Vertical movement needed before a slide engages.
+    /// Fraction of the trackpad that covers 0 → 100 %.
+    private let verticalTravel: Float = 0.6
+    private let horizontalTravel: Float = 0.5
+    /// The trackpad is wider than tall: the top edge gets a taller band so it
+    /// feels as wide as the side edges under the finger.
+    private let topBandScale: Float = 1.6
+    /// Movement along the edge needed before a slide engages.
     private let engageDistance: Float = 0.018
-    /// Sideways movement that rules a touch out, if it beats the vertical movement.
+    /// Movement across the edge that rules a touch out.
     private let rejectDistance: Float = 0.05
+
+    private struct Candidate {
+        let id: Int32
+        let edges: [Edge]
+        let startX: Float
+        let startY: Float
+        let cursor: CGPoint
+    }
+
+    private struct Slide {
+        let id: Int32
+        let edge: Edge
+        let control: Control
+        var anchor: Float
+        var anchorValue: Double
+        var lastStep: Int
+        /// Press the system keys (system HUD) instead of setting levels directly.
+        let usesKeys: Bool
+        let display: CGDirectDisplayID
+    }
 
     private enum Phase {
         case idle
         /// Fingers are down but this touch sequence can never become a slide.
         case ignored
-        case candidate(id: Int32, control: Control, startX: Float, startY: Float, cursor: CGPoint)
-        case sliding(id: Int32, control: Control, anchorY: Float, anchorValue: Double, lastStep: Int)
+        case candidate(Candidate)
+        case sliding(Slide)
     }
 
     private var phase: Phase = .idle
-    /// Decided when a slide starts: press system keys, or set levels directly.
-    private var slideUsesKeys = false
     private var lastFrame = Date()
     private var watchdog: Timer?
 
@@ -118,6 +155,11 @@ final class TouchEngine {
         ESMultitouchStop()
     }
 
+    var isSliding: Bool {
+        if case .sliding = phase { return true }
+        return false
+    }
+
     // MARK: Frames
 
     private func handle(_ fingers: [Finger]) {
@@ -131,94 +173,131 @@ final class TouchEngine {
 
         switch phase {
         case .idle:
-            guard settings.enabled, fingers.count == 1, let f = fingers.first, let control = edge(at: f.x) else {
+            guard settings.enabled, fingers.count == 1, let f = fingers.first else {
                 phase = .ignored
                 return
             }
-            phase = .candidate(id: f.id, control: control, startX: f.x, startY: f.y, cursor: CursorLock.position)
+            let edges = self.edges(atX: f.x, y: f.y)
+            guard !edges.isEmpty else {
+                phase = .ignored
+                return
+            }
+            phase = .candidate(Candidate(id: f.id, edges: edges, startX: f.x, startY: f.y, cursor: CursorLock.position))
 
         case .ignored:
             return
 
-        case let .candidate(id, control, startX, startY, cursor):
-            guard fingers.count == 1, let f = fingers.first, f.id == id else {
+        case let .candidate(c):
+            guard fingers.count == 1, let f = fingers.first, f.id == c.id else {
                 phase = .ignored
                 return
             }
-            let dx = abs(f.x - startX)
-            let dy = abs(f.y - startY)
+            let dx = abs(f.x - c.startX)
+            let dy = abs(f.y - c.startY)
+            let side = c.edges.first { $0.isVertical }
+            let top = c.edges.contains(.top) ? Edge.top : nil
+
             if dy >= engageDistance && dy >= dx {
-                beginSlide(control: control, finger: f, cursor: cursor)
-            } else if dx >= rejectDistance && dx > dy {
-                phase = .ignored
+                if let side { beginSlide(edge: side, finger: f, cursor: c.cursor) }
+                else if dy >= rejectDistance { phase = .ignored }
+            } else if dx >= engageDistance && dx > dy {
+                if let top { beginSlide(edge: top, finger: f, cursor: c.cursor) }
+                else if dx >= rejectDistance { phase = .ignored }
             }
 
-        case let .sliding(id, control, anchorY, anchorValue, lastStep):
-            // Other fingers are ignored, and so is where this one goes sideways.
-            guard let f = fingers.first(where: { $0.id == id }) else {
+        case let .sliding(slide):
+            // Other fingers are ignored, and so is where this one wanders.
+            guard let f = fingers.first(where: { $0.id == slide.id }) else {
                 finishSlide()
                 phase = .ignored
                 return
             }
-            slide(control: control, finger: f, id: id, anchorY: anchorY, anchorValue: anchorValue, lastStep: lastStep)
+            update(slide, finger: f)
         }
     }
 
-    private func edge(at x: Float) -> Control? {
+    /// Edges whose band contains this point and that have an action assigned.
+    private func edges(atX x: Float, y: Float) -> [Edge] {
         let width = Float(settings.edgeWidth)
-        if x <= width { return .brightness }
-        if x >= 1 - width { return .volume }
-        return nil
+        var result: [Edge] = []
+        if x <= width, settings.leftAction != .none { result.append(.left) }
+        if x >= 1 - width, settings.rightAction != .none { result.append(.right) }
+        if y >= 1 - width * topBandScale, settings.topAction != .none { result.append(.top) }
+        return result
     }
 
     // MARK: Sliding
 
-    private func beginSlide(control: Control, finger: Finger, cursor: CGPoint) {
+    private func beginSlide(edge: Edge, finger: Finger, cursor: CGPoint) {
+        guard let control = settings.action(for: edge).control else {
+            phase = .ignored
+            return
+        }
+
         state.refresh()
         state.accessibilityGranted = MediaKeys.trusted
-        slideUsesKeys = state.accessibilityGranted && settings.usesSystemKeys
-        // The keys unmute at the stored level, so start from there in key mode.
-        let value = slideUsesKeys && control == .volume ? state.volume : state.value(of: control)
+
+        let display = control == .brightness ? Self.display(at: cursor) : Displays.builtIn
+        let systemHandles = control != .brightness || Displays.isBuiltIn(display)
+        let usesKeys = state.accessibilityGranted && settings.usesSystemKeys && systemHandles
+
+        let value: Double
+        switch control {
+        case .volume:
+            // The keys unmute at the stored level, so start from there in key mode.
+            value = usesKeys ? state.volume : state.value(of: .volume)
+        case .brightness:
+            value = Displays.brightness(of: display) ?? 0.5
+            state.brightness = value
+        case .keyboard:
+            value = state.keyboard
+        }
+
         CursorLock.lock(at: cursor)
-        phase = .sliding(id: finger.id, control: control, anchorY: finger.y, anchorValue: value,
-                         lastStep: Int((value * steps).rounded()))
-        state.activeControl = control
-        state.fingerY = Double(finger.y)
+        let coordinate = edge.isVertical ? finger.y : finger.x
+        phase = .sliding(Slide(id: finger.id, edge: edge, control: control, anchor: coordinate,
+                               anchorValue: value, lastStep: Int((value * steps).rounded()),
+                               usesKeys: usesKeys, display: display))
+        state.activeEdge = edge
+        state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
         startWatchdog()
     }
 
-    private func slide(control: Control, finger: Finger, id: Int32, anchorY: Float, anchorValue: Double, lastStep: Int) {
-        var anchorY = anchorY
-        var anchorValue = anchorValue
-        var raw = anchorValue + Double((finger.y - anchorY) / travel)
+    private func update(_ slide: Slide, finger: Finger) {
+        var slide = slide
+        let coordinate = slide.edge.isVertical ? finger.y : finger.x
+        let travel = slide.edge.isVertical ? verticalTravel : horizontalTravel
+        var raw = slide.anchorValue + Double((coordinate - slide.anchor) / travel)
 
         // Pushing past either end re-anchors, so reversing responds at once.
         if raw > 1 || raw < 0 {
             raw = max(0, min(1, raw))
-            anchorY = finger.y
-            anchorValue = raw
+            slide.anchor = coordinate
+            slide.anchorValue = raw
         }
 
         let step = Int((raw * steps).rounded())
-        if step != lastStep {
+        if step != slide.lastStep {
             let value = Double(step) / steps
-            if slideUsesKeys {
+            if slide.usesKeys {
                 // The system moves the level one step per key and shows its own HUD.
-                MediaKeys.press(control, up: step > lastStep, times: abs(step - lastStep))
-                state.set(control, to: value, applyToSystem: false)
+                MediaKeys.press(slide.control, up: step > slide.lastStep, times: abs(step - slide.lastStep))
+                state.set(slide.control, to: value, applyToSystem: false)
             } else {
-                state.set(control, to: value, feedback: settings.volumeSound)
+                state.set(slide.control, to: value, display: slide.display,
+                          feedback: slide.control == .volume && settings.volumeSound)
             }
             if step == 0 || step == Int(steps) {
                 Haptics.limit()
             } else {
                 Haptics.tick()
             }
+            slide.lastStep = step
         }
 
         CursorLock.hold()
-        state.fingerY = Double(finger.y)
-        phase = .sliding(id: id, control: control, anchorY: anchorY, anchorValue: anchorValue, lastStep: step)
+        state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
+        phase = .sliding(slide)
     }
 
     private func finishSlide() {
@@ -226,7 +305,14 @@ final class TouchEngine {
         CursorLock.unlock()
         watchdog?.invalidate()
         watchdog = nil
-        state.activeControl = nil
+        state.activeEdge = nil
+    }
+
+    private static func display(at point: CGPoint) -> CGDirectDisplayID {
+        var id: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        if CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count > 0 { return id }
+        return Displays.builtIn
     }
 
     /// If the trackpad goes quiet mid-slide (sleep, disconnect), give the pointer back.

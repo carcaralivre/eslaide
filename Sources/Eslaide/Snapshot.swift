@@ -14,6 +14,7 @@ enum Snapshot {
             let suffix = dark ? "dark" : "light"
             let bg = dark ? Color(white: 0.16) : Color(white: 0.95)
             write(MenuView().background(bg).environment(\.colorScheme, scheme), to: dir.appendingPathComponent("panel-\(suffix).png"))
+            write(MenuView(initialTab: .settings).background(bg).environment(\.colorScheme, scheme), to: dir.appendingPathComponent("settings-\(suffix).png"))
 
         }
         exit(0)

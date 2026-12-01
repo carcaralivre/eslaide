@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// Presses the Mac's own volume and brightness keys, so the system changes the
+/// Presses the Mac's own volume, brightness and keyboard-light keys, so the system changes the
 /// level and shows its standard on-screen HUD — exactly like the keyboard.
 /// Needs Accessibility permission.
 enum MediaKeys {
@@ -10,6 +10,8 @@ enum MediaKeys {
     private static let soundDown: Int32 = 1
     private static let brightnessUp: Int32 = 2
     private static let brightnessDown: Int32 = 3
+    private static let illuminationUp: Int32 = 21
+    private static let illuminationDown: Int32 = 22
 
     static var trusted: Bool { AXIsProcessTrusted() }
 
@@ -29,6 +31,7 @@ enum MediaKeys {
         switch control {
         case .volume: key = up ? soundUp : soundDown
         case .brightness: key = up ? brightnessUp : brightnessDown
+        case .keyboard: key = up ? illuminationUp : illuminationDown
         }
         for _ in 0..<times {
             post(key, down: true)
@@ -55,7 +58,11 @@ enum PointerBlocker {
     static var isInstalled: Bool { tap != nil }
 
     static func installIfPossible() {
-        guard tap == nil, MediaKeys.trusted else { return }
+        guard tap == nil else { return }
+        guard MediaKeys.trusted else {
+            DebugLog.write("pointer blocker not installed: no Accessibility permission")
+            return
+        }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
 
@@ -67,7 +74,25 @@ enum PointerBlocker {
                     PointerBlocker.reenable()
                     return Unmanaged.passUnretained(event)
                 }
-                guard CursorLock.isLocked else { return Unmanaged.passUnretained(event) }
+                if !CursorLock.isHolding && CursorLock.jumpChecksLeft > 0 {
+                    // First movement after a slide: it must continue from where the
+                    // pointer is. If it lands far away, the system is still tracking
+                    // the finger's hidden travel — drop it and reset the tracking.
+                    let target = event.location
+                    let current = CursorLock.position
+                    let dx = abs(event.getDoubleValueField(.mouseEventDeltaX))
+                    let dy = abs(event.getDoubleValueField(.mouseEventDeltaY))
+                    let jump = max(abs(target.x - current.x) - dx, abs(target.y - current.y) - dy)
+                    if jump > 24 {
+                        CursorLock.jumpChecksLeft -= 1
+                        DebugLog.write("jump caught: \(Int(target.x - current.x)),\(Int(target.y - current.y)) — corrected")
+                        CursorLock.resync(to: current)
+                        return nil
+                    }
+                    CursorLock.jumpChecksLeft = 0
+                    DebugLog.write("first move after slide ok: \(Int(target.x - current.x)),\(Int(target.y - current.y))")
+                }
+                guard CursorLock.isHolding else { return Unmanaged.passUnretained(event) }
                 // Swallow the move so apps don't react, and put the pointer back.
                 CursorLock.hold()
                 return nil
@@ -76,6 +101,7 @@ enum PointerBlocker {
         else { return }
 
         tap = port
+        DebugLog.write("pointer blocker installed")
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)

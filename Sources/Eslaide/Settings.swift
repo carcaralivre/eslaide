@@ -62,6 +62,42 @@ enum HUDReplacementApps {
     }
 }
 
+/// The trackpad edges Eslaide listens to.
+enum Edge: String, CaseIterable, Identifiable {
+    case left, right, top
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .left: return "Esquerda"
+        case .right: return "Direita"
+        case .top: return "Topo"
+        }
+    }
+
+    /// Side edges slide up/down; the top edge slides left/right.
+    var isVertical: Bool { self != .top }
+}
+
+/// What sliding on an edge controls.
+enum EdgeAction: Int, CaseIterable, Identifiable {
+    case none, volume, brightness, keyboard
+
+    var id: Int { rawValue }
+
+    var control: Control? {
+        switch self {
+        case .none: return nil
+        case .volume: return .volume
+        case .brightness: return .brightness
+        case .keyboard: return .keyboard
+        }
+    }
+
+    var title: String { control?.title ?? "Nada" }
+}
+
 /// User preferences, persisted in UserDefaults.
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -74,6 +110,28 @@ final class Settings: ObservableObject {
     /// Width of each active edge, as a fraction of the trackpad width.
     @Published var edgeWidth: Double { didSet { defaults.set(edgeWidth, forKey: "edgeWidth") } }
     @Published var hudMode: HUDMode { didSet { defaults.set(hudMode.rawValue, forKey: "hudMode") } }
+    @Published var leftAction: EdgeAction { didSet { defaults.set(leftAction.rawValue, forKey: "leftAction") } }
+    @Published var rightAction: EdgeAction { didSet { defaults.set(rightAction.rawValue, forKey: "rightAction") } }
+    @Published var topAction: EdgeAction { didSet { defaults.set(topAction.rawValue, forKey: "topAction") } }
+    /// Download and install new versions from GitHub on its own.
+    @Published var autoUpdate: Bool { didSet { defaults.set(autoUpdate, forKey: "autoUpdate") } }
+
+    func action(for edge: Edge) -> EdgeAction {
+        switch edge {
+        case .left: return leftAction
+        case .right: return rightAction
+        case .top: return topAction
+        }
+    }
+
+    func setAction(_ action: EdgeAction, for edge: Edge) {
+        switch edge {
+        case .left: leftAction = action
+        case .right: rightAction = action
+        case .top: topAction = action
+        }
+    }
+
     /// Play the Mac's volume "pop" on each step when Eslaide sets the volume itself.
     @Published var volumeSound: Bool { didSet { defaults.set(volumeSound, forKey: "volumeSound") } }
 
@@ -111,6 +169,10 @@ final class Settings: ObservableObject {
             "edgeWidth": 0.05,
             "hudMode": HUDMode.automatic.rawValue,
             "volumeSound": false,
+            "leftAction": EdgeAction.brightness.rawValue,
+            "rightAction": EdgeAction.volume.rawValue,
+            "topAction": EdgeAction.keyboard.rawValue,
+            "autoUpdate": true,
         ])
         enabled = defaults.bool(forKey: "enabled")
         hapticsEnabled = defaults.bool(forKey: "hapticsEnabled")
@@ -118,6 +180,10 @@ final class Settings: ObservableObject {
         edgeWidth = defaults.double(forKey: "edgeWidth")
         hudMode = HUDMode(rawValue: defaults.integer(forKey: "hudMode")) ?? .automatic
         volumeSound = defaults.bool(forKey: "volumeSound")
+        leftAction = EdgeAction(rawValue: defaults.integer(forKey: "leftAction")) ?? .brightness
+        rightAction = EdgeAction(rawValue: defaults.integer(forKey: "rightAction")) ?? .volume
+        topAction = EdgeAction(rawValue: defaults.integer(forKey: "topAction")) ?? .keyboard
+        autoUpdate = defaults.bool(forKey: "autoUpdate")
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 }

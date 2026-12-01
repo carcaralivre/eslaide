@@ -3,11 +3,19 @@ import AudioToolbox
 import CoreAudio
 import MTBridge
 
-/// The two things Eslaide controls.
-enum Control: String {
-    case brightness, volume
+/// The levels Eslaide can control.
+enum Control: String, CaseIterable, Identifiable {
+    case volume, brightness, keyboard
 
-    var title: String { self == .brightness ? "Brilho" : "Volume" }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .volume: return "Volume"
+        case .brightness: return "Brilho"
+        case .keyboard: return "Luz do teclado"
+        }
+    }
 }
 
 // MARK: - Volume
@@ -122,31 +130,6 @@ enum VolumeFeedback {
     }
 }
 
-// MARK: - Brightness
-
-enum SystemBrightness {
-    /// The built-in panel, falling back to the main display.
-    static var display: CGDirectDisplayID {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        if CGGetOnlineDisplayList(16, &ids, &count) == .success {
-            for id in ids.prefix(Int(count)) where CGDisplayIsBuiltin(id) != 0 {
-                return id
-            }
-        }
-        return CGMainDisplayID()
-    }
-
-    static func current() -> Float? {
-        var value: Float = 0
-        return ESBrightnessGet(display, &value) ? value : nil
-    }
-
-    static func set(_ level: Float) {
-        ESBrightnessSet(display, max(0, min(1, level)))
-    }
-}
-
 // MARK: - Haptics
 
 enum Haptics {
@@ -172,13 +155,24 @@ enum Haptics {
 
 /// Keeps the pointer hidden and still while a finger slides along an edge.
 ///
-/// A background app can't reliably detach the pointer from the trackpad, so the
-/// finger still moves it under the hood. To keep it put, the pointer is pinned:
-/// it is moved back to where the slide started on every trackpad frame, and
-/// once more when the finger lifts.
+/// During a slide the pointer is detached from the trackpad, so it stays put.
+/// But macOS keeps adding up the finger's movement behind the scenes, and the
+/// next pointer movement after the slide would jump to that added-up spot.
+/// `resync` resets that tracking when the slide ends, and `PointerBlocker`
+/// double-checks the first movement afterwards.
 enum CursorLock {
     private(set) static var isLocked = false
     private static var pinned: CGPoint = .zero
+    private static var settleUntil = Date.distantPast
+    private static var timer: Timer?
+    /// How long the pointer stays pinned after the finger lifts, to absorb the
+    /// last few movements the trackpad still has queued.
+    private static let settleTime: TimeInterval = 0.15
+    /// How many more times the first movement after a slide may be corrected.
+    static var jumpChecksLeft = 0
+
+    /// True while pointer movement should be undone: during a slide and just after.
+    static var isHolding: Bool { isLocked || Date() < settleUntil }
 
     static func prepare() {
         ESCursorAllowBackgroundHide()
@@ -192,15 +186,16 @@ enum CursorLock {
     static func lock(at point: CGPoint) {
         guard !isLocked else { return }
         isLocked = true
-        pinned = point
+        pinned = CGPoint(x: point.x.rounded(), y: point.y.rounded())
+        CGWarpMouseCursorPosition(pinned)
         CGAssociateMouseAndMouseCursorPosition(0)
-        CGWarpMouseCursorPosition(point)
         CGDisplayHideCursor(CGMainDisplayID())
+        startTimer()
     }
 
-    /// Call on every frame of a slide: undoes any movement the finger caused.
+    /// Undoes any movement the finger caused.
     static func hold() {
-        guard isLocked else { return }
+        guard isHolding else { return }
         let current = position
         if abs(current.x - pinned.x) > 0.5 || abs(current.y - pinned.y) > 0.5 {
             CGWarpMouseCursorPosition(pinned)
@@ -209,9 +204,66 @@ enum CursorLock {
 
     static func unlock() {
         guard isLocked else { return }
-        CGWarpMouseCursorPosition(pinned)
         isLocked = false
-        CGAssociateMouseAndMouseCursorPosition(1)
+        settleUntil = Date().addingTimeInterval(settleTime)
+        resync(to: pinned)
         CGDisplayShowCursor(CGMainDisplayID())
+        jumpChecksLeft = 3
+        DebugLog.write("slide end at \(Int(pinned.x)),\(Int(pinned.y))")
+    }
+
+    /// Puts the pointer on `point` and makes the system's movement tracking
+    /// start again from there.
+    ///
+    /// Moving the pointer to the spot it is already on is ignored by macOS and
+    /// leaves the stale tracking in place, so this goes through the pixel next
+    /// door first to make it a real move.
+    static func resync(to point: CGPoint) {
+        let neighbour = CGPoint(x: point.x >= 1 ? point.x - 1 : point.x + 1, y: point.y)
+        CGWarpMouseCursorPosition(neighbour)
+        CGWarpMouseCursorPosition(point)
+        // Re-attaching right after a warp also avoids the short freeze a warp causes.
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    private static func startTimer() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { timer in
+            if isHolding {
+                hold()
+            } else {
+                timer.invalidate()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+}
+
+/// A small log at ~/Library/Logs/Eslaide.log, for chasing problems that only
+/// show up with a real finger on the trackpad.
+enum DebugLog {
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/Eslaide.log")
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    static func write(_ message: String) {
+        let line = "\(formatter.string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
+        if let size = try? fm.attributesOfItem(atPath: url.path)[.size] as? Int, size > 512_000 {
+            try? fm.removeItem(at: url)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 }

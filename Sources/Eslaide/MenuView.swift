@@ -5,31 +5,52 @@ import SwiftUI
 struct MenuView: View {
     enum Tab: String, CaseIterable { case home = "Início", settings = "Ajustes" }
 
+    /// Debug aid: posting this with a `Tab` switches to it (see `--open-panel`).
+    static let debugTab = Notification.Name("eslaide.debug.tab")
+
     @ObservedObject var settings = Settings.shared
     @ObservedObject var state = AppState.shared
     @ObservedObject var updater = Updater.shared
     @State private var tab: Tab
     @State private var poll: Timer?
 
+    @ObservedObject var layout = PanelLayout.shared
+    /// Measured heights, to scroll only when the tab doesn't fit on screen.
+    @State private var contentHeight: CGFloat = 0
+    @State private var topHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
+    /// The menu bar window this panel lives in.
+    @State private var window: NSWindow?
+
+    static let width: CGFloat = 360
+    private static let padding: CGFloat = 16
+    private static let spacing: CGFloat = 14
+
     init(initialTab: Tab = .home) {
         _tab = State(initialValue: initialTab)
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            header
-            TabSwitcher(selection: $tab)
-            switch tab {
-            case .home: home
-            case .settings: settingsTab
+        VStack(spacing: Self.spacing) {
+            VStack(spacing: Self.spacing) {
+                header
+                TabSwitcher(selection: $tab)
             }
+            .readHeight { topHeight = $0 }
+            content
             footer
+                .readHeight { footerHeight = $0 }
         }
-        .padding(16)
-        .frame(width: 340)
+        .padding(Self.padding)
+        .frame(width: Self.width)
         .fontDesign(.rounded)
-        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: tab)
+        .background(WindowReader { window = $0 })
+        .readHeight { fitWindow(toHeight: $0) }
         .onAppear {
+            // Room below the menu bar; a tab taller than this scrolls.
+            if let screen = NSScreen.main {
+                layout.maxHeight = screen.visibleFrame.height - 12
+            }
             state.refresh()
             state.accessibilityGranted = MediaKeys.trusted
             poll?.invalidate()
@@ -41,6 +62,47 @@ struct MenuView: View {
             poll?.invalidate()
             poll = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: MenuView.debugTab)) { note in
+            if let t = note.object as? Tab { tab = t }
+        }
+    }
+
+    /// The panel grows with each tab. Only if a tab is taller than the screen
+    /// does it scroll, with the scroll bar showing.
+    @ViewBuilder private var content: some View {
+        if let available = availableContentHeight, contentHeight > available {
+            ScrollView(.vertical) { tabContent }
+                .scrollIndicators(.visible)
+                .frame(height: available)
+        } else {
+            tabContent
+        }
+    }
+
+    private var availableContentHeight: CGFloat? {
+        guard let max = layout.maxHeight, topHeight > 0, footerHeight > 0 else { return nil }
+        return max - topHeight - footerHeight - 2 * Self.padding - 2 * Self.spacing
+    }
+
+    private var tabContent: some View {
+        VStack(spacing: Self.spacing) {
+            switch tab {
+            case .home: home
+            case .settings: settingsTab
+            }
+        }
+        .readHeight { contentHeight = $0 }
+    }
+
+    /// The menu bar window grows with its content but never shrinks back; left
+    /// alone, going from Ajustes to Início leaves the short tab floating in a
+    /// tall window. This shrinks it to fit, keeping the top edge under the icon.
+    private func fitWindow(toHeight height: CGFloat) {
+        guard let window, height > 0, abs(window.frame.height - height) > 0.5 else { return }
+        var frame = window.frame
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        window.setFrame(frame, display: true)
     }
 
     private func binding(_ control: Control) -> Binding<Double> {
@@ -137,24 +199,14 @@ struct MenuView: View {
                 }
             }
             Divider().padding(.leading, 34)
-            SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x8E8E93), title: "Largura da borda") {
-                Text("\(Int((settings.edgeWidth * 100).rounded()))%")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+            SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x8E8E93), title: "Largura") {
+                InlineSlider(value: $settings.edgeWidth, range: Settings.edgeWidthRange, step: 0.01,
+                             label: "\(Int((settings.edgeWidth * 100).rounded()))%")
             }
-            Slider(value: $settings.edgeWidth, in: Settings.edgeWidthRange, step: 0.01)
-                .controlSize(.small)
-                .tint(Control.volume.tint)
-                .padding(.leading, 34)
             SettingRow(symbol: "gauge.with.dots.needle.67percent", color: Color(hex: 0xFF9F0A), title: "Sensibilidade") {
-                Text(settings.sensitivityTitle)
-                    .foregroundStyle(.secondary)
+                InlineSlider(value: $settings.sensitivity, range: 0...1, label: settings.sensitivityTitle)
             }
-            Slider(value: $settings.sensitivity, in: 0...1)
-                .controlSize(.small)
-                .tint(Control.volume.tint)
-                .padding(.leading, 34)
-            Caption("O brilho muda a tela onde está o cursor. Em monitores que não aceitam controle, a imagem é escurecida.")
+            Caption("O brilho segue a tela onde está o cursor.")
         }
 
         Card {
@@ -223,7 +275,7 @@ struct MenuView: View {
         switch settings.hudMode {
         case .automatic:
             if let app = HUDReplacementApps.running { return "Usando o aviso do \(app)." }
-            return "Usando o aviso do macOS. Se o Vorssaint estiver aberto, usa o dele."
+            return "Usa o do Vorssaint quando ele estiver aberto."
         case .system:
             return "Sempre o aviso padrão do Mac."
         case .otherApp:
@@ -260,32 +312,107 @@ extension EdgeAction {
     var color: Color { control?.tint ?? Color(hex: 0x8E8E93) }
 }
 
-struct TabSwitcher: View {
-    @Binding var selection: MenuView.Tab
-    @Namespace private var namespace
+/// A short slider that sits on the same line as its setting, with its value.
+struct InlineSlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double?
+    var label: String
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
+            Group {
+                if let step {
+                    Slider(value: $value, in: range, step: step)
+                } else {
+                    Slider(value: $value, in: range)
+                }
+            }
+            .controlSize(.small)
+            .tint(Control.volume.tint)
+            .frame(width: 84)
+            Text(label)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: 46, alignment: .trailing)
+        }
+    }
+}
+
+/// Finds the window a SwiftUI view is in.
+private struct WindowReader: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onWindow(view.window) }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(view.window) }
+    }
+}
+
+/// Where the panel may grow to; set when the panel appears.
+final class PanelLayout: ObservableObject {
+    static let shared = PanelLayout()
+    /// Tallest the whole panel may be (the screen below the menu bar), or nil
+    /// when not shown in a panel (README images).
+    @Published var maxHeight: CGFloat?
+}
+
+private struct HeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension View {
+    /// Reports this view's height as it lays out.
+    func readHeight(_ onChange: @escaping (CGFloat) -> Void) -> some View {
+        background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: $0.size.height) })
+            .onPreferenceChange(HeightKey.self, perform: onChange)
+    }
+}
+
+struct TabSwitcher: View {
+    @Binding var selection: MenuView.Tab
+    /// Where the sliding capsule is. Kept apart from `selection` so only the
+    /// capsule animates: switching tabs also resizes the panel, and animating
+    /// the whole switcher made the labels drift to their new spot.
+    @State private var indicator: MenuView.Tab?
+
+    private let gap: CGFloat = 4
+
+    var body: some View {
+        HStack(spacing: gap) {
             ForEach(MenuView.Tab.allCases, id: \.self) { tab in
                 Text(tab.rawValue)
                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(selection == tab ? .primary : .secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background {
-                        if selection == tab {
-                            Capsule()
-                                .fill(.background.opacity(0.9))
-                                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-                                .matchedGeometryEffect(id: "tab", in: namespace)
-                        }
-                    }
                     .contentShape(Capsule())
                     .onTapGesture { selection = tab }
             }
         }
+        .background(alignment: .leading) {
+            GeometryReader { geo in
+                let width = (geo.size.width - gap) / 2
+                Capsule()
+                    .fill(.background.opacity(0.9))
+                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                    .frame(width: width, height: geo.size.height)
+                    .offset(x: (indicator ?? selection) == .home ? 0 : width + gap)
+            }
+        }
         .padding(3)
         .background(Capsule().fill(.primary.opacity(0.07)))
+        .onAppear { indicator = selection }
+        .onChange(of: selection) { newValue in
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { indicator = newValue }
+        }
     }
 }
 
@@ -293,8 +420,8 @@ struct Card<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) { content }
-            .padding(14)
+        VStack(alignment: .leading, spacing: 8) { content }
+            .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -412,7 +539,8 @@ struct SettingRow<Accessory: View>: View {
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color.gradient))
             Text(title)
                 .font(.system(size: 13, weight: .medium, design: .rounded))
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 6)
             accessory
                 .font(.system(size: 12.5, weight: .medium, design: .rounded))
         }

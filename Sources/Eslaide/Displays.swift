@@ -1,4 +1,5 @@
 import AppKit
+import ColorSync
 import IOKit
 import MTBridge
 
@@ -208,17 +209,22 @@ final class DDC {
 /// can't be told to change its own backlight. The level is remembered per
 /// monitor and restored when Eslaide starts.
 enum Dimmer {
-    /// Darkest the picture goes at 0 %, so the screen never turns fully black.
-    private static let floor: Float = 0.12
-    private static var originals: [CGDirectDisplayID: (r: [CGGammaValue], g: [CGGammaValue], b: [CGGammaValue])] = [:]
+    private static var dimming = GammaDimming()
 
+    /// Unique per monitor and port, so two identical monitors keep their own levels.
     private static func key(_ id: CGDirectDisplayID) -> String {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return legacyKey(id) }
+        return "dim-\(CFUUIDCreateString(nil, uuid) as String)"
+    }
+
+    /// Used up to 1.4.1; still read so remembered levels aren't lost.
+    private static func legacyKey(_ id: CGDirectDisplayID) -> String {
         "dim-\(CGDisplayVendorNumber(id))-\(CGDisplayModelNumber(id))-\(CGDisplaySerialNumber(id))"
     }
 
     static func level(of id: CGDirectDisplayID) -> Double {
-        let stored = UserDefaults.standard.object(forKey: key(id)) as? Double
-        return stored ?? 1
+        let defaults = UserDefaults.standard
+        return (defaults.object(forKey: key(id)) ?? defaults.object(forKey: legacyKey(id))) as? Double ?? 1
     }
 
     static func set(_ level: Double, on id: CGDirectDisplayID) {
@@ -228,30 +234,32 @@ enum Dimmer {
 
     /// Re-applies remembered levels (at launch, after wake, after display changes).
     static func reapplyAll() {
-        originals.removeAll()
-        for id in Displays.online where Displays.method(for: id) == .dimming {
-            let l = level(of: id)
-            if l < 0.999 { apply(l, on: id) }
-        }
+        let dimmed = Displays.online.filter { Displays.method(for: $0) == .dimming && level(of: $0) < 0.999 }
+        dimming.keepOnly(Set(dimmed))
+        for id in dimmed { apply(level(of: id), on: id) }
     }
 
-    /// Puts every display back to its normal colours (on quit).
+    /// Puts the dimmed displays back to their normal colours (on quit). Others
+    /// are left alone: apps like f.lux may have adjusted them.
     static func restoreAll() {
-        CGDisplayRestoreColorSyncSettings()
+        for (id, table) in dimming.originals { write(table, to: id) }
+        dimming.keepOnly([])
     }
 
     private static func apply(_ level: Double, on id: CGDirectDisplayID) {
-        if originals[id] == nil {
-            var r = [CGGammaValue](repeating: 0, count: 256), g = r, b = r
-            var count: UInt32 = 0
-            guard CGGetDisplayTransferByTable(id, 256, &r, &g, &b, &count) == .success, count > 0 else { return }
-            let n = Int(count)
-            originals[id] = (Array(r.prefix(n)), Array(g.prefix(n)), Array(b.prefix(n)))
-        }
-        guard let o = originals[id] else { return }
-        let f = floor + (1 - floor) * Float(level)
-        let r = o.r.map { $0 * f }, g = o.g.map { $0 * f }, b = o.b.map { $0 * f }
-        CGSetDisplayTransferByTable(id, UInt32(r.count), r, g, b)
+        if let table = dimming.table(for: id, level: level, current: { read(id) }) { write(table, to: id) }
+    }
+
+    private static func read(_ id: CGDirectDisplayID) -> GammaTable? {
+        var r = [CGGammaValue](repeating: 0, count: 256), g = r, b = r
+        var count: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, 256, &r, &g, &b, &count) == .success, count > 0 else { return nil }
+        let n = Int(count)
+        return GammaTable(red: Array(r.prefix(n)), green: Array(g.prefix(n)), blue: Array(b.prefix(n)))
+    }
+
+    private static func write(_ table: GammaTable, to id: CGDirectDisplayID) {
+        CGSetDisplayTransferByTable(id, UInt32(table.red.count), table.red, table.green, table.blue)
     }
 }
 

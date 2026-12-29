@@ -187,6 +187,7 @@ enum CursorLock {
     static func lock(at point: CGPoint) {
         guard !isLocked else { return }
         isLocked = true
+        PointerBlocker.install()
         pinned = CGPoint(x: point.x.rounded(), y: point.y.rounded())
         CGWarpMouseCursorPosition(pinned)
         CGAssociateMouseAndMouseCursorPosition(0)
@@ -242,8 +243,12 @@ enum CursorLock {
 }
 
 /// A small log at ~/Library/Logs/Eslaide.log, for chasing problems that only
-/// show up with a real finger on the trackpad.
+/// show up with a real finger on the trackpad. Off unless asked for:
+///
+///   defaults write app.eslaide.Eslaide debugLog -bool YES
 enum DebugLog {
+    private static let enabled = UserDefaults.standard.bool(forKey: "debugLog")
+    private static let queue = DispatchQueue(label: "eslaide.log", qos: .utility)
     private static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/Eslaide.log")
     private static let formatter: DateFormatter = {
@@ -252,9 +257,14 @@ enum DebugLog {
         return f
     }()
 
-    static func write(_ message: String) {
-        let line = "\(formatter.string(from: Date())) \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
+    static func write(_ message: @autoclosure () -> String) {
+        guard enabled else { return }
+        let text = message(), date = Date()
+        queue.async { append("\(formatter.string(from: date)) \(text)\n") }
+    }
+
+    private static func append(_ line: String) {
+        let data = Data(line.utf8)
         let fm = FileManager.default
         if let size = try? fm.attributesOfItem(atPath: url.path)[.size] as? Int, size > 512_000 {
             try? fm.removeItem(at: url)

@@ -42,10 +42,6 @@ void ESMultitouchStop(void);
 /// Whether trackpad `device` is the built-in one.
 bool ESMultitouchIsBuiltIn(int32_t device);
 
-/// Number of multitouch devices macOS currently knows about (any kind), to
-/// notice a trackpad being connected or disconnected.
-int32_t ESMultitouchDeviceCount(void);
-
 /// Fires the Taptic Engine of trackpad `device`. Returns false if it has none.
 bool ESHapticActuate(int32_t device, int32_t actuationID);
 

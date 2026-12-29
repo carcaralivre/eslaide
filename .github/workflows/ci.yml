@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compilar
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tee build.log || {
+            # Erros viram anotações, visíveis sem abrir o log.
+            grep -E 'error:' build.log | sort -u | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Testar
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log || {
+            grep -E 'error:' test.log | sort -u | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Montar o app
+        run: Scripts/build.sh
+      - name: Conferir a regra de assinatura
+        run: |
+          # A mesma regra do build.sh, aqui sem certificado e com um time fictício.
+          RULE='identifier "app.eslaide.Eslaide" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"'
+          cp -R build/Eslaide.app regra.app
+          codesign --force --options runtime --sign - "-r=designated => $RULE" regra.app
+          codesign -d -r- regra.app 2>/dev/null | grep 'subject.OU'
+          # A leitura que o release.sh faz, usada para conferir o próprio app.
+          REAL=$(codesign -d -r- build/Eslaide.app 2>/dev/null | sed -n 's/^.*designated => //p')
+          codesign --verify --strict -R="$REAL" build/Eslaide.app
+          if codesign --verify -R="$RULE" build/Eslaide.app 2>/dev/null; then echo "::error::A regra aceitou outra assinatura"; exit 1; fi
+          rm -r regra.app
+      - name: Abrir o app e gerar as telas
+        run: |
+          APP=build/Eslaide.app/Contents/MacOS/Eslaide
+          "$APP" & PID=$!
+          sleep 8
+          kill -0 $PID || { echo "::error::O app fechou sozinho ao abrir"; exit 1; }
+          kill $PID
+          if strings -a "$APP" | grep -q '/Users/'; then echo "::error::Caminhos locais no binário"; exit 1; fi
+          ESLAIDE_DEV=1 Scripts/build.sh
+          mkdir -p telas
+          "$APP" --readme telas
+          "$APP" --snapshot telas
+          ls -l telas
+      - uses: actions/upload-artifact@v5
+        with:
+          name: telas
+          path: telas

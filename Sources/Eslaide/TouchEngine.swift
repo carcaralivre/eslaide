@@ -8,8 +8,10 @@ final class AppState: ObservableObject {
 
     @Published var volume: Double = 0
     @Published var muted = false
-    /// Built-in display brightness (or the display being slid right now).
+    /// Brightness of `brightnessDisplay` (or the display being slid right now).
     @Published var brightness: Double = 0
+    /// The display the panel is open on.
+    @Published var panelDisplay: CGDirectDisplayID?
     @Published var keyboard: Double = 0
     @Published var trackpadCount = 0
     /// The edge being slid right now, and where the finger is (0…1, origin bottom-left).
@@ -21,13 +23,19 @@ final class AppState: ObservableObject {
     /// Set by the README image generator so demo levels aren't overwritten.
     var frozen = false
 
+    /// The display the panel shows and changes the brightness of.
+    var brightnessDisplay: CGDirectDisplayID {
+        if let panelDisplay, Displays.online.contains(panelDisplay) { return panelDisplay }
+        return Displays.builtIn
+    }
+
     func refresh() {
         guard !frozen else { return }
         if let v = SystemVolume.current() {
             volume = Double(v.level)
             muted = v.muted
         }
-        if let b = Displays.brightness(of: Displays.builtIn) {
+        if let b = Displays.brightness(of: brightnessDisplay) {
             brightness = b
         }
         if let k = KeyboardBacklight.level() {
@@ -56,7 +64,7 @@ final class AppState: ObservableObject {
             if applyToSystem { SystemVolume.set(Float(v), feedback: feedback) }
         case .brightness:
             brightness = v
-            if applyToSystem { Displays.setBrightness(v, of: display ?? Displays.builtIn) }
+            if applyToSystem { Displays.setBrightness(v, of: display ?? brightnessDisplay) }
         case .keyboard:
             keyboard = v
             if applyToSystem { KeyboardBacklight.set(v) }
@@ -64,16 +72,11 @@ final class AppState: ObservableObject {
     }
 }
 
-/// A finger sample copied out of the MultitouchSupport callback.
-struct Finger {
-    let id: Int32
-    let x: Float
-    let y: Float
-    /// Contact size as the trackpad reports it: total pressure area and the
-    /// ellipse axes. A palm is much bigger than a fingertip.
-    var size: Float = 0
-    var major: Float = 0
-    var minor: Float = 0
+private extension Finger {
+    init(_ t: ESTouch) {
+        self.init(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y,
+                  size: t.size, major: t.majorAxis, minor: t.minorAxis)
+    }
 }
 
 /// Turns raw trackpad frames into edge slides.
@@ -88,31 +91,6 @@ final class TouchEngine {
 
     /// Steps across the full range, like the keyboard keys.
     private let steps = 16.0
-    /// The trackpad is wider than tall: the top edge gets a taller band so it
-    /// feels as wide as the side edges under the finger.
-    private let topBandScale: Float = 1.6
-    /// Movement along the edge needed before a slide engages.
-    private let engageDistance: Float = 0.018
-    /// Movement across the edge that rules a touch out.
-    private let rejectDistance: Float = 0.05
-
-    private struct Candidate {
-        let id: Int32
-        let edges: [Edge]
-        let startX: Float
-        let startY: Float
-        let cursor: CGPoint
-        /// Biggest contact seen so far, for palm rejection.
-        var maxMajor: Float = 0
-        var maxSize: Float = 0
-    }
-
-    // Palm rejection, calibrated on a MacBook trackpad: fingertips measured
-    // major axis 8.9–12.4 and size 0.4–1.2 when a slide starts; palms resting
-    // on the edge measured major 18.6–25.2 and size 1.8–5.2. A touch this big
-    // before the slide engages is a palm, not a finger.
-    private let palmMajorAxis: Float = 15.5
-    private let palmSize: Float = 2.5
 
     private struct Slide {
         let id: Int32
@@ -125,6 +103,8 @@ final class TouchEngine {
         var lastStep: Int
         /// Press the system keys (system HUD) instead of setting levels directly.
         let usesKeys: Bool
+        /// Show Eslaide's own level: macOS has none for external monitors.
+        let showsHUD: Bool
         let display: CGDirectDisplayID
     }
 
@@ -132,7 +112,8 @@ final class TouchEngine {
         case idle
         /// Fingers are down but this touch sequence can never become a slide.
         case ignored
-        case candidate(Candidate)
+        /// A finger on an edge, and where the pointer was when it landed.
+        case candidate(SlideCandidate, cursor: CGPoint)
         case sliding(Slide)
     }
 
@@ -144,25 +125,32 @@ final class TouchEngine {
     private var notifyPort: IONotificationPortRef?
     private var watchdog: Timer?
 
+    /// Used from the trackpads' threads, under the lock.
+    private static var gate = newGate()
+    private static let gateLock = NSLock()
+    private static func newGate() -> FrameGate { FrameGate(width: Float(Settings.edgeWidthRange.upperBound)) }
+
     private let state = AppState.shared
     private let settings = Settings.shared
 
     // MARK: Lifecycle
 
     func start() {
+        phase = .idle
+        activeDevice = nil
         CursorLock.prepare()
+        Self.gateLock.lock()
+        Self.gate = Self.newGate()
+        Self.gateLock.unlock()
         let count = ESMultitouchStart { device, touches, count, _ in
-            var fingers: [Finger] = []
-            if let touches {
-                fingers.reserveCapacity(Int(count))
-                for i in 0..<Int(count) {
-                    let t = touches[i]
-                    // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
-                    guard t.state == 3 || t.state == 4 else { continue }
-                    fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y,
-                                          size: t.size, major: t.majorAxis, minor: t.minorAxis))
-                }
-            }
+            // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
+            let down = UnsafeBufferPointer(start: touches, count: touches == nil ? 0 : Int(count))
+                .lazy.filter { $0.state == 3 || $0.state == 4 }
+            TouchEngine.gateLock.lock()
+            let passes = TouchEngine.gate.lets(down.first.map(Finger.init), count: down.count, from: device)
+            TouchEngine.gateLock.unlock()
+            guard passes else { return }
+            let fingers = down.map(Finger.init) as [Finger]
             DispatchQueue.main.async { TouchEngine.shared.handle(device: device, fingers) }
         }
         state.trackpadCount = Int(count)
@@ -171,10 +159,10 @@ final class TouchEngine {
         watchForTrackpads()
     }
 
+    /// Finds the trackpads again. Does nothing while paused.
     func restart() {
+        guard settings.enabled else { return }
         finishSlide()
-        phase = .idle
-        activeDevice = nil
         start()
     }
 
@@ -217,6 +205,7 @@ final class TouchEngine {
 
     func stop() {
         finishSlide()
+        phase = .idle
         ESMultitouchStop()
     }
 
@@ -247,7 +236,8 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
-            let edges = self.edges(atX: f.x, y: f.y)
+            let edges = Edge.containing(x: f.x, y: f.y, width: Float(settings.edgeWidth))
+                .filter { settings.action(for: $0) != .none }
             guard !edges.isEmpty else {
                 phase = .ignored
                 return
@@ -257,36 +247,31 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
+            if edges.contains(where: { settings.action(for: $0) == .brightness }) {
+                Displays.rereadLevel(of: Displays.at(CursorLock.position))
+            }
             DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
-            phase = .candidate(Candidate(id: f.id, edges: edges, startX: f.x, startY: f.y, cursor: CursorLock.position))
+            phase = .candidate(SlideCandidate(start: f, edges: edges), cursor: CursorLock.position)
 
         case .ignored:
             return
 
-        case var .candidate(c):
-            guard fingers.count == 1, let f = fingers.first, f.id == c.id else {
-                phase = .ignored
+        case let .candidate(candidate, cursor):
+            switch candidate.verdict(for: fingers) {
+            case .waiting:
                 return
-            }
-            c.maxMajor = max(c.maxMajor, f.major)
-            c.maxSize = max(c.maxSize, f.size)
-            if c.maxMajor >= palmMajorAxis || c.maxSize >= palmSize {
-                DebugLog.write(String(format: "palm rejected: major=%.2f size=%.2f", c.maxMajor, c.maxSize))
+            case .rejected:
                 phase = .ignored
-                return
-            }
-            phase = .candidate(c)
-            let dx = abs(f.x - c.startX)
-            let dy = abs(f.y - c.startY)
-            let side = c.edges.first { $0.isVertical }
-            let top = c.edges.contains(.top) ? Edge.top : nil
-
-            if dy >= engageDistance && dy >= dx {
-                if let side { beginSlide(edge: side, finger: f, cursor: c.cursor) }
-                else if dy >= rejectDistance { phase = .ignored }
-            } else if dx >= engageDistance && dx > dy {
-                if let top { beginSlide(edge: top, finger: f, cursor: c.cursor) }
-                else if dx >= rejectDistance { phase = .ignored }
+            case .palm:
+                if let f = fingers.first { DebugLog.write("palm rejected: \(Self.describe(f))") }
+                phase = .ignored
+            case .slide(let edge):
+                // A button held down means a click-drag (selecting text, moving a window).
+                if let f = fingers.first, !Self.isButtonDown {
+                    beginSlide(edge: edge, finger: f, cursor: cursor)
+                } else {
+                    phase = .ignored
+                }
             }
 
         case let .sliding(slide):
@@ -300,14 +285,10 @@ final class TouchEngine {
         }
     }
 
-    /// Edges whose band contains this point and that have an action assigned.
-    private func edges(atX x: Float, y: Float) -> [Edge] {
-        let width = Float(settings.edgeWidth)
-        var result: [Edge] = []
-        if x <= width, settings.leftAction != .none { result.append(.left) }
-        if x >= 1 - width, settings.rightAction != .none { result.append(.right) }
-        if y >= 1 - width * topBandScale, settings.topAction != .none { result.append(.top) }
-        return result
+    private static var isButtonDown: Bool {
+        [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.combinedSessionState, button: $0)
+        }
     }
 
     // MARK: Sliding
@@ -321,7 +302,12 @@ final class TouchEngine {
         state.refresh()
         state.accessibilityGranted = MediaKeys.trusted
 
-        let display = control == .brightness ? Self.display(at: cursor) : Displays.builtIn
+        let display = control == .brightness ? Displays.at(cursor) : Displays.builtIn
+        // A monitor plugged in just now: not known yet how to reach it.
+        if control == .brightness, Displays.method(for: display) == nil {
+            phase = .ignored
+            return
+        }
         let systemHandles = control != .brightness || Displays.isBuiltIn(display)
         let usesKeys = state.accessibilityGranted && settings.usesSystemKeys && systemHandles
 
@@ -343,7 +329,8 @@ final class TouchEngine {
         phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
                                anchor: coordinate,
                                anchorValue: value, lastStep: Int((value * steps).rounded()),
-                               usesKeys: usesKeys, display: display))
+                               usesKeys: usesKeys,
+                               showsHUD: !systemHandles && settings.usesSystemKeys, display: display))
         state.activeEdge = edge
         state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
         startWatchdog()
@@ -373,6 +360,7 @@ final class TouchEngine {
             } else {
                 state.set(slide.control, to: value, display: slide.display,
                           feedback: slide.control == .volume && settings.volumeSound)
+                if slide.showsHUD { LevelHUD.show(slide.control, level: value, on: slide.display) }
             }
             if step == 0 || step == Int(steps) {
                 Haptics.limit(on: slide.device)
@@ -398,13 +386,6 @@ final class TouchEngine {
     /// Contact size for the log, to calibrate palm rejection.
     private static func describe(_ f: Finger) -> String {
         String(format: "size=%.2f major=%.2f minor=%.2f", f.size, f.major, f.minor)
-    }
-
-    private static func display(at point: CGPoint) -> CGDirectDisplayID {
-        var id: CGDirectDisplayID = 0
-        var count: UInt32 = 0
-        if CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count > 0 { return id }
-        return Displays.builtIn
     }
 
     /// If the trackpad goes quiet mid-slide (sleep, disconnect), give the pointer back.

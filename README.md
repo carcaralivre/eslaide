@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Icon/legacy-1024.png" width="128" alt="Ícone do Eslaide">
+  <img src="docs/icon.png" width="128" alt="Ícone do Eslaide">
 </p>
 
 <h1 align="center">Eslaide</h1>
@@ -19,7 +19,7 @@ Deslize um dedo ao longo de uma borda do trackpad: para cima e para baixo nas la
 - **Borda esquerda:** brilho da tela onde está o cursor, inclusive monitores externos
 - **Borda de cima:** luz do teclado
 
-Cada passo dá uma vibração leve no trackpad e mostra o aviso padrão do macOS, o mesmo das teclas. Depois que o deslize começa, ele segue o dedo pelo trackpad inteiro até você levantar, e o ponteiro fica parado.
+Cada passo dá uma vibração leve no trackpad e mostra o aviso padrão do macOS, o mesmo das teclas (em monitores externos, o do Eslaide). Depois que o deslize começa, ele segue o dedo pelo trackpad inteiro até você levantar, e o ponteiro fica parado.
 
 <p align="center">
   <img src="docs/panel.png" width="340" alt="Painel do Eslaide na barra de menus">
@@ -35,11 +35,11 @@ Cada passo dá uma vibração leve no trackpad e mostra o aviso padrão do macOS
 - **Som ao mudar o volume:** o mesmo "pop" das teclas.
 - **Vibração:** leve, média ou forte.
 
-**Monitores externos:** o brilho é ajustado pelo próprio monitor (DDC), o mesmo protocolo dos botões dele. Se o monitor não aceitar, comum em HDMI e telas portáteis, a imagem é escurecida por software.
+**Monitores externos:** o brilho é ajustado pelo próprio monitor (DDC), o mesmo protocolo dos botões dele. Se o monitor não aceitar, comum em HDMI e telas portáteis, a imagem é escurecida por software. Em Macs com Intel, é sempre por software. O macOS não tem aviso de brilho para esses monitores, então o Eslaide mostra o dele.
 
 **Magic Trackpad:** funciona junto com o trackpad do MacBook, com vibração no trackpad onde está o dedo. Pode conectar e desconectar com o app aberto.
 
-**Atualização automática:** o app procura versões novas nas releases deste repositório e se atualiza sozinho. Antes de instalar, confere se a versão baixada está assinada pelo mesmo certificado.
+**Atualização automática:** o app procura versões novas nas releases deste repositório e se atualiza sozinho. Antes de instalar, confere se a versão baixada está assinada pelo mesmo desenvolvedor e é mesmo a anunciada. O app precisa estar na pasta Aplicativos.
 
 ## Baixar e instalar
 
@@ -71,13 +71,23 @@ Scripts/build.sh install
 
 Requer Xcode e macOS 13 ou mais novo.
 
-Para publicar uma versão nova (as cópias instaladas se atualizam a partir dela):
+Para publicar uma versão nova, rode primeiro só com o número, envie a mudança do `Info.plist` ao GitHub e depois publique. As cópias instaladas se atualizam a partir dela:
 
 ```bash
-Scripts/release.sh 1.4 publish
+Scripts/release.sh 1.5
 ```
 
+```bash
+Scripts/release.sh 1.5 publish
+```
+
+A publicação para se a versão atual não fosse aceitar a assinatura da nova. Os testes rodam com `swift test`.
+
 As imagens deste README são geradas pelo próprio app:
+
+```bash
+ESLAIDE_DEV=1 Scripts/build.sh
+```
 
 ```bash
 build/Eslaide.app/Contents/MacOS/Eslaide --readme docs
@@ -88,10 +98,12 @@ build/Eslaide.app/Contents/MacOS/Eslaide --readme docs
 | Arquivo | O que faz |
 | --- | --- |
 | `Sources/MTBridge` | Ponte em C para as bibliotecas internas da Apple: toques dos trackpads (MultitouchSupport), vibração e brilho (DisplayServices) |
-| `TouchEngine.swift` | Reconhece o gesto: só um dedo, começando na borda e movendo ao longo dela |
+| `Logic/` | Regras sem chamadas ao sistema, cobertas por testes: gesto, escurecimento, monitores e atualização |
+| `TouchEngine.swift` | Recebe os toques e transforma o gesto em mudanças de nível |
 | `SystemControls.swift` | Volume (CoreAudio), vibração e trava do cursor |
 | `Displays.swift` | Brilho de cada tela (nativo, DDC ou escurecimento) e luz do teclado |
-| `SystemKeys.swift` | Aciona as teclas de volume e brilho do sistema e bloqueia o ponteiro durante o deslize |
+| `SystemKeys.swift` | Aciona as teclas de volume e brilho do sistema e bloqueia o ponteiro e os cliques durante o deslize |
+| `LevelHUD.swift` | Aviso de brilho em monitores externos |
 | `Updater.swift` | Atualização automática pelas releases do GitHub |
 | `MenuView.swift` | Painel da barra de menus |
 | `Onboarding.swift` | Janela de boas-vindas |

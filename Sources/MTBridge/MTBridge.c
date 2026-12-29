@@ -157,16 +157,6 @@ bool ESMultitouchIsBuiltIn(int32_t device) {
     return startedBuiltIn[device];
 }
 
-int32_t ESMultitouchDeviceCount(void) {
-    load();
-    if (!pMTDeviceCreateList) return 0;
-    CFMutableArrayRef list = pMTDeviceCreateList();
-    if (!list) return 0;
-    int32_t n = (int32_t)CFArrayGetCount(list);
-    CFRelease(list);
-    return n;
-}
-
 bool ESHapticActuate(int32_t device, int32_t actuationID) {
     if (device < 0 || device >= atomic_load(&startedCount)) return false;
     CFTypeRef a = actuators[device];

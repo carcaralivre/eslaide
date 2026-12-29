@@ -67,24 +67,6 @@ enum HUDReplacementApps {
     }
 }
 
-/// The trackpad edges Eslaide listens to.
-enum Edge: String, CaseIterable, Identifiable {
-    case left, right, top
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .left: return "Esquerda"
-        case .right: return "Direita"
-        case .top: return "Topo"
-        }
-    }
-
-    /// Side edges slide up/down; the top edge slides left/right.
-    var isVertical: Bool { self != .top }
-}
-
 /// What sliding on an edge controls.
 enum EdgeAction: Int, CaseIterable, Identifiable {
     case none, volume, brightness, keyboard
@@ -138,12 +120,16 @@ final class Settings: ObservableObject {
         }
     }
 
+    /// What an edge does on this Mac: one set to the keyboard light does nothing
+    /// when there is no such light, like on a Mac mini.
     func action(for edge: Edge) -> EdgeAction {
+        let action: EdgeAction
         switch edge {
-        case .left: return leftAction
-        case .right: return rightAction
-        case .top: return topAction
+        case .left: action = leftAction
+        case .right: action = rightAction
+        case .top: action = topAction
         }
+        return action == .keyboard && !KeyboardBacklight.isAvailable ? .none : action
     }
 
     func setAction(_ action: EdgeAction, for edge: Edge) {
@@ -165,20 +151,25 @@ final class Settings: ObservableObject {
         case .automatic: return HUDReplacementApps.running == nil
         }
     }
-    @Published var launchAtLogin: Bool {
-        didSet {
-            guard launchAtLogin != oldValue else { return }
-            do {
-                if launchAtLogin {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
-                }
-            } catch {
-                NSLog("Eslaide: login item change failed: \(error)")
-                DispatchQueue.main.async { self.launchAtLogin = SMAppService.mainApp.status == .enabled }
-            }
+
+    @Published private(set) var launchAtLogin: Bool
+    /// macOS is waiting for the user to approve the login item in its settings.
+    @Published private(set) var loginItemNeedsApproval = false
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Eslaide: login item change failed: \(error)")
         }
+        refreshLoginItem()
+    }
+
+    /// The login item can also be changed in the system settings.
+    func refreshLoginItem() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        loginItemNeedsApproval = status == .requiresApproval
     }
 
     static let edgeWidthRange: ClosedRange<Double> = 0.03...0.12
@@ -211,5 +202,6 @@ final class Settings: ObservableObject {
         sensitivity = defaults.double(forKey: "sensitivity")
         onboarded = defaults.bool(forKey: "onboarded")
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     }
 }

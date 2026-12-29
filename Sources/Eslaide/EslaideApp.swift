@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @main
@@ -16,24 +17,36 @@ struct EslaideApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var displayRefresh: DispatchWorkItem?
+    private var pauseWatch: AnyCancellable?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if ESLAIDE_DEV
         Snapshot.runIfRequested()
+        openPanelIfRequested()
+        #endif
         DebugLog.write("launch \(Updater.currentVersion) from \(Bundle.main.bundlePath) trusted=\(MediaKeys.trusted)")
         NSApp.setActivationPolicy(.accessory)
-        openPanelIfRequested()
         AppState.shared.refresh()
-        TouchEngine.shared.start()
+        // Starts now if enabled, and stops listening altogether while paused.
+        pauseWatch = Settings.shared.$enabled.removeDuplicates().sink { enabled in
+            if enabled { TouchEngine.shared.start() } else { TouchEngine.shared.stop() }
+        }
         setUpAccessibility()
-        Dimmer.reapplyAll()
+        Displays.refresh()
         Updater.shared.start()
         Onboarding.shared.showIfNeeded()
 
-        // A monitor was plugged in or out: work out each display's brightness method again.
+        // A monitor was plugged in or out: work out each display's brightness
+        // method again. One change sends several of these in a row.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { _ in
-            Displays.reset()
+        ) { [weak self] _ in
             Dimmer.reapplyAll()
+            self?.displayRefresh?.cancel()
+            let work = DispatchWorkItem { Displays.refresh() }
+            self?.displayRefresh = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
         }
 
         // The trackpad stops reporting after sleep; pick it back up on wake.
@@ -42,29 +55,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 TouchEngine.shared.restart()
-                Dimmer.reapplyAll()
+                Displays.refresh()
             }
         }
     }
 
     /// Ask for Accessibility (through the welcome window on first launch), then
-    /// keep checking until it is granted so the system HUD and pointer blocking
-    /// switch on without a relaunch.
+    /// keep checking until it is granted so the panel shows it without a relaunch.
     private func setUpAccessibility() {
-        if MediaKeys.trusted {
-            PointerBlocker.installIfPossible()
-            return
-        }
+        if MediaKeys.trusted { return }
         // On first launch the welcome window explains it and asks instead.
         if Settings.shared.onboarded { MediaKeys.requestPermission() }
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { timer in
             guard MediaKeys.trusted else { return }
             timer.invalidate()
             AppState.shared.accessibilityGranted = true
-            PointerBlocker.installIfPossible()
         }
     }
 
+    #if ESLAIDE_DEV
     /// Debug aid: `Eslaide --open-panel` opens the menu bar panel after launch,
     /// switches tabs a few times and logs the panel's frame after each switch.
     private func openPanelIfRequested() {
@@ -123,9 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   screenTop - f.maxY, f.height))
         }
     }
+    #endif
 
     func applicationWillTerminate(_ notification: Notification) {
         TouchEngine.shared.stop()
+        PointerBlocker.remove()
         Dimmer.restoreAll()
     }
 }

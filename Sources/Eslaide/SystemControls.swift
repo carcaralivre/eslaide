@@ -187,6 +187,7 @@ enum CursorLock {
     static func lock(at point: CGPoint) {
         guard !isLocked else { return }
         isLocked = true
+        PointerBlocker.install()
         pinned = CGPoint(x: point.x.rounded(), y: point.y.rounded())
         CGWarpMouseCursorPosition(pinned)
         CGAssociateMouseAndMouseCursorPosition(0)

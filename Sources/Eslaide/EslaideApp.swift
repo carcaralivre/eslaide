@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @main
@@ -17,6 +18,7 @@ struct EslaideApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var displayRefresh: DispatchWorkItem?
+    private var pauseWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Snapshot.runIfRequested()
@@ -24,7 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         openPanelIfRequested()
         AppState.shared.refresh()
-        TouchEngine.shared.start()
+        // Starts now if enabled, and stops listening altogether while paused.
+        pauseWatch = Settings.shared.$enabled.removeDuplicates().sink { enabled in
+            if enabled { TouchEngine.shared.start() } else { TouchEngine.shared.stop() }
+        }
         setUpAccessibility()
         Displays.refresh()
         Updater.shared.start()
@@ -54,20 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Ask for Accessibility (through the welcome window on first launch), then
-    /// keep checking until it is granted so the system HUD and pointer blocking
-    /// switch on without a relaunch.
+    /// keep checking until it is granted so the panel shows it without a relaunch.
     private func setUpAccessibility() {
-        if MediaKeys.trusted {
-            PointerBlocker.installIfPossible()
-            return
-        }
+        if MediaKeys.trusted { return }
         // On first launch the welcome window explains it and asks instead.
         if Settings.shared.onboarded { MediaKeys.requestPermission() }
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { timer in
             guard MediaKeys.trusted else { return }
             timer.invalidate()
             AppState.shared.accessibilityGranted = true
-            PointerBlocker.installIfPossible()
         }
     }
 
@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         TouchEngine.shared.stop()
+        PointerBlocker.remove()
         Dimmer.restoreAll()
     }
 }

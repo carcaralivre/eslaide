@@ -134,7 +134,7 @@ struct MenuView: View {
     private var footer: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(state.trackpadCount > 0 ? Color(hex: 0x34C77B) : Color(hex: 0xFF6A5C))
+                .fill(trackpadColor)
                 .frame(width: 7, height: 7)
             Text(trackpadStatus)
                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
@@ -258,7 +258,13 @@ struct MenuView: View {
         }
     }
 
+    private var trackpadColor: Color {
+        guard settings.enabled else { return Color(hex: 0x8E8E93) }
+        return state.trackpadCount > 0 ? Color(hex: 0x34C77B) : Color(hex: 0xFF6A5C)
+    }
+
     private var trackpadStatus: String {
+        guard settings.enabled else { return "Trackpad em pausa" }
         switch state.trackpadCount {
         case 0: return "Trackpad não encontrado"
         case 1: return "Trackpad conectado"

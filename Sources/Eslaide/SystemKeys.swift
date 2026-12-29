@@ -54,77 +54,115 @@ enum MediaKeys {
 enum TypingGuard {
     /// How long after a key press new edge touches are ignored.
     static let window: TimeInterval = 0.6
-    private(set) static var lastKeyPress = Date.distantPast
 
-    static func keyPressed() { lastKeyPress = Date() }
-
-    static var isTyping: Bool { Date().timeIntervalSince(lastKeyPress) < window }
+    /// Asks macOS how long ago a key was pressed; Eslaide never receives the keys.
+    static var isTyping: Bool {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < window
+    }
 }
 
-/// Swallows pointer movement while a slide is in progress, wherever the finger
-/// wanders on the trackpad, so nothing under the hidden pointer reacts.
+/// Swallows pointer movement and clicks while a slide is in progress, wherever
+/// the finger wanders on the trackpad, so nothing under the hidden pointer reacts.
 /// Needs Accessibility permission.
+///
+/// Every mouse event on the Mac waits for this while it is installed, and losing
+/// the permission with it in place can freeze the mouse. So it only exists from
+/// the start of a slide until the first pointer movement after it.
 enum PointerBlocker {
     private static var tap: CFMachPort?
+    private static var source: CFRunLoopSource?
+    private static var watch: Timer?
+    private static var clicks = ClickFilter()
+    private static var lastHold = Date.distantPast
+    /// Longest it stays after a slide waiting for the pointer to move.
+    private static let patience: TimeInterval = 10
 
-    static var isInstalled: Bool { tap != nil }
-
-    static func installIfPossible() {
-        guard tap == nil else { return }
-        guard MediaKeys.trusted else {
-            DebugLog.write("pointer blocker not installed: no Accessibility permission")
-            return
-        }
-        // Key presses are only timestamped (see TypingGuard), never read.
-        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]
+    /// Called when a slide starts.
+    static func install() {
+        lastHold = Date()
+        guard tap == nil, MediaKeys.trusted else { return }
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                    .otherMouseDown, .otherMouseUp, .scrollWheel]
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-
         guard let port = CGEvent.tapCreate(
             tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: mask,
             callback: { _, type, event, _ in
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    PointerBlocker.reenable()
-                    return Unmanaged.passUnretained(event)
-                }
-                if type == .keyDown {
-                    TypingGuard.keyPressed()
-                    return Unmanaged.passUnretained(event)
-                }
-                if !CursorLock.isHolding && CursorLock.jumpChecksLeft > 0 {
-                    // First movement after a slide: it must continue from where the
-                    // pointer is. If it lands far away, the system is still tracking
-                    // the finger's hidden travel — drop it and reset the tracking.
-                    let target = event.location
-                    let current = CursorLock.position
-                    let dx = abs(event.getDoubleValueField(.mouseEventDeltaX))
-                    let dy = abs(event.getDoubleValueField(.mouseEventDeltaY))
-                    let jump = max(abs(target.x - current.x) - dx, abs(target.y - current.y) - dy)
-                    if jump > 24 {
-                        CursorLock.jumpChecksLeft -= 1
-                        DebugLog.write("jump caught: \(Int(target.x - current.x)),\(Int(target.y - current.y)) — corrected")
-                        CursorLock.resync(to: current)
-                        return nil
-                    }
-                    CursorLock.jumpChecksLeft = 0
-                    DebugLog.write("first move after slide ok: \(Int(target.x - current.x)),\(Int(target.y - current.y))")
-                }
-                guard CursorLock.isHolding else { return Unmanaged.passUnretained(event) }
-                // Swallow the move so apps don't react, and put the pointer back.
-                CursorLock.hold()
-                return nil
+                PointerBlocker.handle(type, event) ? nil : Unmanaged.passUnretained(event)
             },
             userInfo: nil)
         else { return }
 
         tap = port
-        DebugLog.write("pointer blocker installed")
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        clicks = ClickFilter()
+        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+
+        let timer = Timer(timeInterval: 0.5, repeats: true) { _ in removeIfDone() }
+        RunLoop.main.add(timer, forMode: .common)
+        watch = timer
     }
 
-    private static func reenable() {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    static func remove() {
+        watch?.invalidate()
+        watch = nil
+        guard let tap else { return }
+        CGEvent.tapEnable(tap: tap, enable: false)
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        CFMachPortInvalidate(tap)
+        self.tap = nil
+        source = nil
+        CursorLock.jumpChecksLeft = 0
+    }
+
+    private static func removeIfDone() {
+        if CursorLock.isHolding { lastHold = Date() }
+        let waiting = CursorLock.isHolding || CursorLock.jumpChecksLeft > 0 || clicks.isWaitingForRelease
+        if !MediaKeys.trusted || !waiting || Date().timeIntervalSince(lastHold) > patience { remove() }
+    }
+
+    /// Returns true to swallow the event.
+    private static func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            if let tap, MediaKeys.trusted { CGEvent.tapEnable(tap: tap, enable: true) }
+            return false
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            return clicks.swallowsPress(of: event.getIntegerValueField(.mouseEventButtonNumber),
+                                        sliding: CursorLock.isLocked)
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            return clicks.swallowsRelease(of: event.getIntegerValueField(.mouseEventButtonNumber))
+        case .scrollWheel:
+            return CursorLock.isLocked
+        default:
+            return swallowsMovement(event)
+        }
+    }
+
+    private static func swallowsMovement(_ event: CGEvent) -> Bool {
+        if !CursorLock.isHolding && CursorLock.jumpChecksLeft > 0 {
+            // First movement after a slide: it must continue from where the
+            // pointer is. If it lands far away, the system is still tracking
+            // the finger's hidden travel — drop it and reset the tracking.
+            let target = event.location
+            let current = CursorLock.position
+            let dx = abs(event.getDoubleValueField(.mouseEventDeltaX))
+            let dy = abs(event.getDoubleValueField(.mouseEventDeltaY))
+            let jump = max(abs(target.x - current.x) - dx, abs(target.y - current.y) - dy)
+            if jump > 24 {
+                CursorLock.jumpChecksLeft -= 1
+                DebugLog.write("jump caught: \(Int(target.x - current.x)),\(Int(target.y - current.y)) — corrected")
+                CursorLock.resync(to: current)
+                return true
+            }
+            CursorLock.jumpChecksLeft = 0
+            DebugLog.write("first move after slide ok: \(Int(target.x - current.x)),\(Int(target.y - current.y))")
+        }
+        guard CursorLock.isHolding else { return false }
+        // Swallow the move so apps don't react, and put the pointer back.
+        CursorLock.hold()
+        return true
     }
 }

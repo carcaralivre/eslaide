@@ -150,6 +150,8 @@ final class TouchEngine {
     // MARK: Lifecycle
 
     func start() {
+        phase = .idle
+        activeDevice = nil
         CursorLock.prepare()
         let count = ESMultitouchStart { device, touches, count, _ in
             var fingers: [Finger] = []
@@ -171,10 +173,10 @@ final class TouchEngine {
         watchForTrackpads()
     }
 
+    /// Finds the trackpads again. Does nothing while paused.
     func restart() {
+        guard settings.enabled else { return }
         finishSlide()
-        phase = .idle
-        activeDevice = nil
         start()
     }
 
@@ -217,6 +219,7 @@ final class TouchEngine {
 
     func stop() {
         finishSlide()
+        phase = .idle
         ESMultitouchStop()
     }
 

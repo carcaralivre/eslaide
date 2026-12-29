@@ -151,20 +151,25 @@ final class Settings: ObservableObject {
         case .automatic: return HUDReplacementApps.running == nil
         }
     }
-    @Published var launchAtLogin: Bool {
-        didSet {
-            guard launchAtLogin != oldValue else { return }
-            do {
-                if launchAtLogin {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
-                }
-            } catch {
-                NSLog("Eslaide: login item change failed: \(error)")
-                DispatchQueue.main.async { self.launchAtLogin = SMAppService.mainApp.status == .enabled }
-            }
+
+    @Published private(set) var launchAtLogin: Bool
+    /// macOS is waiting for the user to approve the login item in its settings.
+    @Published private(set) var loginItemNeedsApproval = false
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Eslaide: login item change failed: \(error)")
         }
+        refreshLoginItem()
+    }
+
+    /// The login item can also be changed in the system settings.
+    func refreshLoginItem() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        loginItemNeedsApproval = status == .requiresApproval
     }
 
     static let edgeWidthRange: ClosedRange<Double> = 0.03...0.12
@@ -197,5 +202,6 @@ final class Settings: ObservableObject {
         sensitivity = defaults.double(forKey: "sensitivity")
         onboarded = defaults.bool(forKey: "onboarded")
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     }
 }

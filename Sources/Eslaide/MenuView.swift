@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 /// The rounded panel that drops down from the menu bar icon.
@@ -53,6 +54,7 @@ struct MenuView: View {
             }
             state.refresh()
             state.accessibilityGranted = MediaKeys.trusted
+            settings.refreshLoginItem()
             poll?.invalidate()
             poll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
                 if state.activeEdge == nil { state.refresh() }
@@ -125,7 +127,7 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Toggle("", isOn: $settings.enabled)
+            Toggle("Deslizar nas bordas", isOn: $settings.enabled)
                 .toggleStyle(CapsuleSwitchStyle(width: 46, height: 26))
                 .labelsHidden()
         }
@@ -154,6 +156,7 @@ struct MenuView: View {
     @ViewBuilder
     private var home: some View {
         TrackpadDiagram(settings: settings, active: state.activeEdge, finger: state.finger)
+            .accessibilityHidden(true)
         if !state.accessibilityGranted { permissionCard }
         Card {
             ControlSlider(control: .brightness, value: binding(.brightness))
@@ -171,8 +174,7 @@ struct MenuView: View {
             }
             Caption("Para mostrar o aviso padrão do Mac e manter o ponteiro parado enquanto você desliza.")
             PillButton(title: "Abrir Ajustes", prominent: true, wide: true) {
-                MediaKeys.requestPermission()
-                MediaKeys.openAccessibilitySettings()
+                MediaKeys.askForPermission()
             }
         }
     }
@@ -185,7 +187,7 @@ struct MenuView: View {
             SectionTitle("Bordas")
             ForEach(Edge.allCases) { edge in
                 SettingRow(symbol: edge.symbol, color: settings.action(for: edge).color, title: edge.title) {
-                    Picker("", selection: Binding(get: { settings.action(for: edge) },
+                    Picker(edge.title, selection: Binding(get: { settings.action(for: edge) },
                                                   set: { settings.setAction($0, for: edge) })) {
                         ForEach(EdgeAction.allCases) { action in
                             if action != .keyboard || KeyboardBacklight.isAvailable {
@@ -200,18 +202,18 @@ struct MenuView: View {
             }
             Divider().padding(.leading, 34)
             SettingRow(symbol: "arrow.left.and.right", color: Color(hex: 0x8E8E93), title: "Largura") {
-                InlineSlider(value: $settings.edgeWidth, range: Settings.edgeWidthRange, step: 0.01,
+                InlineSlider(title: "Largura da borda", value: $settings.edgeWidth, range: Settings.edgeWidthRange, step: 0.01,
                              label: "\(Int((settings.edgeWidth * 100).rounded()))%")
             }
             SettingRow(symbol: "gauge.with.dots.needle.67percent", color: Color(hex: 0xFF9F0A), title: "Sensibilidade") {
-                InlineSlider(value: $settings.sensitivity, range: 0...1, label: settings.sensitivityTitle)
+                InlineSlider(title: "Sensibilidade", value: $settings.sensitivity, range: 0...1, label: settings.sensitivityTitle)
             }
             Caption("O brilho segue a tela onde está o cursor.")
         }
 
         Card {
             SettingRow(symbol: "rectangle.inset.topright.filled", color: Color(hex: 0x0A84FF), title: "Aviso na tela") {
-                Picker("", selection: $settings.hudMode) {
+                Picker("Aviso na tela", selection: $settings.hudMode) {
                     ForEach(HUDMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu)
@@ -221,30 +223,38 @@ struct MenuView: View {
             Caption(hudCaption)
             Divider().padding(.leading, 34)
             SettingRow(symbol: "speaker.wave.2.fill", color: Color(hex: 0x30B0C7), title: "Som ao mudar o volume") {
-                SmallSwitch(isOn: $settings.volumeSound)
+                SmallSwitch("Som ao mudar o volume", isOn: $settings.volumeSound)
             }
         }
 
         Card {
             SettingRow(symbol: "hand.tap.fill", color: Color(hex: 0xFF5C8A), title: "Vibração") {
                 if settings.hapticsEnabled {
-                    Picker("", selection: $settings.hapticStrength) {
+                    Picker("Força da vibração", selection: $settings.hapticStrength) {
                         ForEach(HapticStrength.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .fixedSize()
                 }
-                SmallSwitch(isOn: $settings.hapticsEnabled)
+                SmallSwitch("Vibração", isOn: $settings.hapticsEnabled)
             }
             SettingRow(symbol: "power", color: Color(hex: 0x34C77B), title: "Abrir ao iniciar o Mac") {
-                SmallSwitch(isOn: $settings.launchAtLogin)
+                SmallSwitch("Abrir ao iniciar o Mac", isOn: Binding(get: { settings.launchAtLogin },
+                                                                    set: { settings.setLaunchAtLogin($0) }))
+            }
+            if settings.loginItemNeedsApproval {
+                HStack {
+                    Caption("Falta aprovar o Eslaide nos Itens de Início do macOS.")
+                    Spacer()
+                    PillButton(title: "Aprovar") { SMAppService.openSystemSettingsLoginItems() }
+                }
             }
             SettingRow(symbol: "sparkles", color: Color(hex: 0xBF5AF2), title: "Introdução") {
                 PillButton(title: "Ver de novo") { Onboarding.shared.show() }
             }
             SettingRow(symbol: "arrow.triangle.2.circlepath", color: Color(hex: 0x5E5CE6), title: "Atualizar sozinho") {
-                SmallSwitch(isOn: $settings.autoUpdate)
+                SmallSwitch("Atualizar sozinho", isOn: $settings.autoUpdate)
             }
             HStack {
                 Caption(updateCaption)
@@ -320,6 +330,7 @@ extension EdgeAction {
 
 /// A short slider that sits on the same line as its setting, with its value.
 struct InlineSlider: View {
+    var title: String
     @Binding var value: Double
     var range: ClosedRange<Double>
     var step: Double?
@@ -337,7 +348,10 @@ struct InlineSlider: View {
             .controlSize(.small)
             .tint(Control.volume.tint)
             .frame(width: 84)
+            .accessibilityLabel(title)
+            .accessibilityValue(label)
             Text(label)
+                .accessibilityHidden(true)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -394,13 +408,16 @@ struct TabSwitcher: View {
     var body: some View {
         HStack(spacing: gap) {
             ForEach(MenuView.Tab.allCases, id: \.self) { tab in
-                Text(tab.rawValue)
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(selection == tab ? .primary : .secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .contentShape(Capsule())
-                    .onTapGesture { selection = tab }
+                Button { selection = tab } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(selection == tab ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
         }
         .background(alignment: .leading) {
@@ -466,10 +483,17 @@ struct Caption: View {
 }
 
 struct SmallSwitch: View {
+    var title: String
     @Binding var isOn: Bool
 
+    /// - Parameter title: read by VoiceOver; the row already shows it.
+    init(_ title: String, isOn: Binding<Bool>) {
+        self.title = title
+        _isOn = isOn
+    }
+
     var body: some View {
-        Toggle("", isOn: $isOn)
+        Toggle(title, isOn: $isOn)
             .toggleStyle(CapsuleSwitchStyle())
             .labelsHidden()
     }
@@ -483,24 +507,27 @@ struct CapsuleSwitchStyle: ToggleStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let knob = height - 4
-        ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-            Capsule()
-                .fill(configuration.isOn ? AnyShapeStyle(Control.volume.gradient) : AnyShapeStyle(.primary.opacity(0.16)))
-                .shadow(color: configuration.isOn ? Control.volume.tint.opacity(0.35) : .clear, radius: 4, y: 1)
-            Circle()
-                .fill(.white)
-                .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
-                .frame(width: knob, height: knob)
-                .padding(2)
-        }
-        .frame(width: width, height: height)
-        .contentShape(Capsule())
-        .onTapGesture {
+        Button {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { configuration.isOn.toggle() }
+        } label: {
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(configuration.isOn ? AnyShapeStyle(Control.volume.gradient) : AnyShapeStyle(.primary.opacity(0.16)))
+                    .shadow(color: configuration.isOn ? Control.volume.tint.opacity(0.35) : .clear, radius: 4, y: 1)
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                    .frame(width: knob, height: knob)
+                    .padding(2)
+            }
+            .frame(width: width, height: height)
+            .contentShape(Capsule())
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(configuration.isOn ? "Ligado" : "Desligado")
-        .accessibilityAddTraits(.isButton)
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
     }
 }
 
@@ -520,7 +547,7 @@ struct PillButton: View {
                 .padding(.vertical, 5)
                 .background {
                     if prominent {
-                        Capsule().fill(Control.volume.gradient)
+                        Capsule().fill(LinearGradient.button)
                     } else {
                         Capsule().fill(.primary.opacity(0.08))
                     }
@@ -553,10 +580,15 @@ struct SettingRow<Accessory: View>: View {
     }
 }
 
-/// A Control Center–style capsule slider you can drag.
+/// A Control Center–style capsule slider you can drag, or move with the arrow
+/// keys when macOS keyboard navigation is on.
 struct ControlSlider: View {
     var control: Control
     @Binding var value: Double
+
+    private func step(by steps: Double) {
+        value = max(0, min(1, ((value * 16).rounded() + steps) / 16))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -578,20 +610,40 @@ struct ControlSlider: View {
                         .fill(control.gradient)
                         .frame(width: fillWidth)
                         .shadow(color: control.tint.opacity(0.35), radius: 5, y: 1)
+                    // Dark: white all but disappears on the light end of the gradients.
                     Image(systemName: control.symbol(for: value))
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black.opacity(0.7))
                         .frame(width: h, height: h)
                 }
                 .contentShape(Capsule())
                 .gesture(
                     DragGesture(minimumDistance: 0).onChanged { g in
                         let v = Double((g.location.x - h / 2) / (geo.size.width - h))
-                        value = (max(0.0, min(1.0, v)) * 16).rounded() / 16
+                        let stepped = (max(0.0, min(1.0, v)) * 16).rounded() / 16
+                        if stepped != value { value = stepped }
                     }
                 )
             }
             .frame(height: 28)
+        }
+        .focusable(NSApp.isFullKeyboardAccessEnabled)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left, .down: step(by: -1)
+            case .right, .up: step(by: 1)
+            @unknown default: break
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(control.title)
+        .accessibilityValue("\(Int((value * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: step(by: 1)
+            case .decrement: step(by: -1)
+            @unknown default: break
+            }
         }
     }
 }

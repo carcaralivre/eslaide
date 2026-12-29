@@ -65,6 +65,7 @@ struct OnboardingView: View {
 
             GestureDemo()
                 .frame(height: 170)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 14) {
                 StepRow(number: 1, title: "Deslize ao longo de uma borda",
@@ -76,10 +77,7 @@ struct OnboardingView: View {
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color(hex: 0x34C77B))
                     } else {
-                        PillButton(title: "Permitir", prominent: true) {
-                            MediaKeys.requestPermission()
-                            MediaKeys.openAccessibilitySettings()
-                        }
+                        PillButton(title: "Permitir", prominent: true) { MediaKeys.askForPermission() }
                     }
                 }
                 StepRow(number: 3, title: "Ajuste pela barra de menus",
@@ -111,7 +109,8 @@ private struct StepRow<Trailing: View>: View {
                 .font(.system(size: 13, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(Control.volume.gradient))
+                .background(Circle().fill(LinearGradient.button))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))

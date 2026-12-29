@@ -15,12 +15,24 @@ enum MediaKeys {
 
     static var trusted: Bool { AXIsProcessTrusted() }
 
+    /// The first time, macOS shows its own request, with a button to its settings.
+    /// After that, go straight to the settings.
+    static func askForPermission() {
+        let asked = "askedForAccessibility"
+        if UserDefaults.standard.bool(forKey: asked) {
+            openAccessibilitySettings()
+        } else {
+            UserDefaults.standard.set(true, forKey: asked)
+            requestPermission()
+        }
+    }
+
     static func requestPermission() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    static func openAccessibilitySettings() {
+    private static func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

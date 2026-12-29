@@ -46,6 +46,12 @@ extension Control {
     }
 }
 
+extension LinearGradient {
+    /// Behind white text: the app's blue to purple, dark enough to read on.
+    static let button = LinearGradient(colors: [Color(hex: 0x1F6FD6), Color(hex: 0x6A45F0)],
+                                       startPoint: .leading, endPoint: .trailing)
+}
+
 /// Menu bar glyph: a rounded trackpad with a slider on each edge.
 enum StatusIcon {
     static let image: NSImage = {

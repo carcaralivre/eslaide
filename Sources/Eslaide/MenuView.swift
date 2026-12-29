@@ -140,7 +140,7 @@ struct MenuView: View {
                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
-            if case let .available(version) = updater.status, !settings.autoUpdate {
+            if case let .available(version) = updater.status {
                 PillButton(title: "Atualizar para \(version)", prominent: true) { updater.install() }
             }
             PillButton(title: "Sair") { NSApp.terminate(nil) }

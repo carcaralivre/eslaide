@@ -25,5 +25,10 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
             ]
         ),
+        .testTarget(
+            name: "EslaideTests",
+            dependencies: ["Eslaide"],
+            path: "Tests/EslaideTests"
+        ),
     ]
 )

@@ -2,6 +2,9 @@
 # Builds build/Eslaide.app.
 #   Scripts/build.sh            build
 #   Scripts/build.sh install    build, copy to /Applications and open
+#
+# ESLAIDE_IDENTITY=<hash>       certificate to sign with, if there are several
+# ESLAIDE_REQUIRE_IDENTITY=1    fail instead of signing ad-hoc (used to publish)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +19,8 @@ echo "→ Montando o app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES"
 cp "$BIN" "$APP/Contents/MacOS/Eslaide"
+# Debug symbols carry paths from this Mac and make the download bigger.
+strip -S -x "$APP/Contents/MacOS/Eslaide"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "→ Ícone"
@@ -40,18 +45,42 @@ iconutil -c icns "$ICONSET" -o "$RES/AppIcon.icns"
 echo "→ Assinando"
 # Sign with a stable identity when one exists, so macOS keeps the Accessibility
 # permission across rebuilds. Falls back to ad-hoc.
-IDENTITY=$(security find-identity -p codesigning -v 2>/dev/null | grep -m1 "Apple Development" | awk '{print $2}' || true)
-# macOS sometimes re-adds Finder metadata, which codesign rejects; strip and retry.
-signed=0
-for attempt in 1 2 3 4 5; do
-  xattr -cr "$APP"
-  if codesign --force --sign "${IDENTITY:--}" --identifier app.eslaide.Eslaide "$APP" 2>/dev/null; then
-    signed=1; break
+IDENTITIES=$(security find-identity -p codesigning -v 2>/dev/null | grep "Apple Development" | awk '{print $2}' || true)
+IDENTITY="${ESLAIDE_IDENTITY:-$(echo "$IDENTITIES" | head -n1)}"
+if [ -z "$IDENTITY" ]; then
+  if [ -n "${ESLAIDE_REQUIRE_IDENTITY:-}" ]; then
+    echo "✗ Nenhum certificado Apple Development válido neste Mac"; exit 1
   fi
-  sleep 1
-done
-[ "$signed" = 1 ] || { echo "✗ Falha ao assinar"; exit 1; }
+  echo "! Sem certificado: assinatura ad-hoc, só para uso neste Mac"
+elif [ -z "${ESLAIDE_IDENTITY:-}" ] && [ "$(echo "$IDENTITIES" | wc -l)" -gt 1 ]; then
+  echo "! Há mais de um certificado; usando $IDENTITY (escolha com ESLAIDE_IDENTITY)"
+fi
+
+# The hardened runtime keeps other programs from injecting code into Eslaide and
+# using its Accessibility permission.
+sign() {
+  # macOS sometimes re-adds Finder metadata, which codesign rejects; strip and retry.
+  local error=""
+  for _ in 1 2 3 4 5; do
+    xattr -cr "$APP"
+    if error=$(codesign --force --options runtime --sign "${IDENTITY:--}" \
+        --identifier app.eslaide.Eslaide "$@" "$APP" 2>&1); then return 0; fi
+    sleep 1
+  done
+  echo "$error"; echo "✗ Falha ao assinar"; return 1
+}
+sign
+if [ -n "$IDENTITY" ]; then
+  # Updates must match this rule. By default it names the certificate, so any
+  # other certificate would cut installed copies off; naming the team instead
+  # allows changing certificates (such as to a Developer ID) later on.
+  TEAM=$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "✗ Certificado sem time"; exit 1; }
+  sign "-r=designated => identifier \"app.eslaide.Eslaide\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\""
+fi
 codesign --verify --strict "$APP"
+SIGNATURE=$(codesign -dv "$APP" 2>&1)
+[[ "$SIGNATURE" =~ flags=[^\ ]*runtime ]] || { echo "✗ App sem hardened runtime"; exit 1; }
 
 echo "✓ $APP"
 

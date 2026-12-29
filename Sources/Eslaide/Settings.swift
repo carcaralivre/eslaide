@@ -67,24 +67,6 @@ enum HUDReplacementApps {
     }
 }
 
-/// The trackpad edges Eslaide listens to.
-enum Edge: String, CaseIterable, Identifiable {
-    case left, right, top
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .left: return "Esquerda"
-        case .right: return "Direita"
-        case .top: return "Topo"
-        }
-    }
-
-    /// Side edges slide up/down; the top edge slides left/right.
-    var isVertical: Bool { self != .top }
-}
-
 /// What sliding on an edge controls.
 enum EdgeAction: Int, CaseIterable, Identifiable {
     case none, volume, brightness, keyboard
@@ -138,12 +120,16 @@ final class Settings: ObservableObject {
         }
     }
 
+    /// What an edge does on this Mac: one set to the keyboard light does nothing
+    /// when there is no such light, like on a Mac mini.
     func action(for edge: Edge) -> EdgeAction {
+        let action: EdgeAction
         switch edge {
-        case .left: return leftAction
-        case .right: return rightAction
-        case .top: return topAction
+        case .left: action = leftAction
+        case .right: action = rightAction
+        case .top: action = topAction
         }
+        return action == .keyboard && !KeyboardBacklight.isAvailable ? .none : action
     }
 
     func setAction(_ action: EdgeAction, for edge: Edge) {

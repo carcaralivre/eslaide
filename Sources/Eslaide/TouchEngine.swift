@@ -64,18 +64,6 @@ final class AppState: ObservableObject {
     }
 }
 
-/// A finger sample copied out of the MultitouchSupport callback.
-struct Finger {
-    let id: Int32
-    let x: Float
-    let y: Float
-    /// Contact size as the trackpad reports it: total pressure area and the
-    /// ellipse axes. A palm is much bigger than a fingertip.
-    var size: Float = 0
-    var major: Float = 0
-    var minor: Float = 0
-}
-
 /// Turns raw trackpad frames into edge slides.
 ///
 /// A slide only starts when a single finger lands inside an edge and then moves
@@ -88,31 +76,6 @@ final class TouchEngine {
 
     /// Steps across the full range, like the keyboard keys.
     private let steps = 16.0
-    /// The trackpad is wider than tall: the top edge gets a taller band so it
-    /// feels as wide as the side edges under the finger.
-    private let topBandScale: Float = 1.6
-    /// Movement along the edge needed before a slide engages.
-    private let engageDistance: Float = 0.018
-    /// Movement across the edge that rules a touch out.
-    private let rejectDistance: Float = 0.05
-
-    private struct Candidate {
-        let id: Int32
-        let edges: [Edge]
-        let startX: Float
-        let startY: Float
-        let cursor: CGPoint
-        /// Biggest contact seen so far, for palm rejection.
-        var maxMajor: Float = 0
-        var maxSize: Float = 0
-    }
-
-    // Palm rejection, calibrated on a MacBook trackpad: fingertips measured
-    // major axis 8.9–12.4 and size 0.4–1.2 when a slide starts; palms resting
-    // on the edge measured major 18.6–25.2 and size 1.8–5.2. A touch this big
-    // before the slide engages is a palm, not a finger.
-    private let palmMajorAxis: Float = 15.5
-    private let palmSize: Float = 2.5
 
     private struct Slide {
         let id: Int32
@@ -132,7 +95,8 @@ final class TouchEngine {
         case idle
         /// Fingers are down but this touch sequence can never become a slide.
         case ignored
-        case candidate(Candidate)
+        /// A finger on an edge, and where the pointer was when it landed.
+        case candidate(SlideCandidate, cursor: CGPoint)
         case sliding(Slide)
     }
 
@@ -250,7 +214,8 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
-            let edges = self.edges(atX: f.x, y: f.y)
+            let edges = Edge.containing(x: f.x, y: f.y, width: Float(settings.edgeWidth))
+                .filter { settings.action(for: $0) != .none }
             guard !edges.isEmpty else {
                 phase = .ignored
                 return
@@ -261,35 +226,27 @@ final class TouchEngine {
                 return
             }
             DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
-            phase = .candidate(Candidate(id: f.id, edges: edges, startX: f.x, startY: f.y, cursor: CursorLock.position))
+            phase = .candidate(SlideCandidate(start: f, edges: edges), cursor: CursorLock.position)
 
         case .ignored:
             return
 
-        case var .candidate(c):
-            guard fingers.count == 1, let f = fingers.first, f.id == c.id else {
-                phase = .ignored
+        case let .candidate(candidate, cursor):
+            switch candidate.verdict(for: fingers) {
+            case .waiting:
                 return
-            }
-            c.maxMajor = max(c.maxMajor, f.major)
-            c.maxSize = max(c.maxSize, f.size)
-            if c.maxMajor >= palmMajorAxis || c.maxSize >= palmSize {
-                DebugLog.write(String(format: "palm rejected: major=%.2f size=%.2f", c.maxMajor, c.maxSize))
+            case .rejected:
                 phase = .ignored
-                return
-            }
-            phase = .candidate(c)
-            let dx = abs(f.x - c.startX)
-            let dy = abs(f.y - c.startY)
-            let side = c.edges.first { $0.isVertical }
-            let top = c.edges.contains(.top) ? Edge.top : nil
-
-            if dy >= engageDistance && dy >= dx {
-                if let side { beginSlide(edge: side, finger: f, cursor: c.cursor) }
-                else if dy >= rejectDistance { phase = .ignored }
-            } else if dx >= engageDistance && dx > dy {
-                if let top { beginSlide(edge: top, finger: f, cursor: c.cursor) }
-                else if dx >= rejectDistance { phase = .ignored }
+            case .palm:
+                if let f = fingers.first { DebugLog.write("palm rejected: \(Self.describe(f))") }
+                phase = .ignored
+            case .slide(let edge):
+                // A button held down means a click-drag (selecting text, moving a window).
+                if let f = fingers.first, !Self.isButtonDown {
+                    beginSlide(edge: edge, finger: f, cursor: cursor)
+                } else {
+                    phase = .ignored
+                }
             }
 
         case let .sliding(slide):
@@ -303,14 +260,10 @@ final class TouchEngine {
         }
     }
 
-    /// Edges whose band contains this point and that have an action assigned.
-    private func edges(atX x: Float, y: Float) -> [Edge] {
-        let width = Float(settings.edgeWidth)
-        var result: [Edge] = []
-        if x <= width, settings.leftAction != .none { result.append(.left) }
-        if x >= 1 - width, settings.rightAction != .none { result.append(.right) }
-        if y >= 1 - width * topBandScale, settings.topAction != .none { result.append(.top) }
-        return result
+    private static var isButtonDown: Bool {
+        [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.combinedSessionState, button: $0)
+        }
     }
 
     // MARK: Sliding

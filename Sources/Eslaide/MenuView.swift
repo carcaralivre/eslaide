@@ -617,10 +617,10 @@ struct TrackpadDiagram: View {
             let h = geo.size.height
             let zone = max(12, w * settings.edgeWidth)
             let topZone = zone * 0.9
-            let sideTop = inset + (settings.topAction != .none ? topZone + gap : 0)
+            let sideTop = inset + (settings.action(for: .top) != .none ? topZone + gap : 0)
             let sideHeight = h - inset - sideTop
-            let topStart = inset + (settings.leftAction != .none ? zone + gap : 0)
-            let topEnd = w - inset - (settings.rightAction != .none ? zone + gap : 0)
+            let topStart = inset + (settings.action(for: .left) != .none ? zone + gap : 0)
+            let topEnd = w - inset - (settings.action(for: .right) != .none ? zone + gap : 0)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -629,17 +629,17 @@ struct TrackpadDiagram: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(.primary.opacity(0.1), lineWidth: 1)
 
-                if let c = settings.leftAction.control {
+                if let c = settings.action(for: .left).control {
                     zoneShape(c, edge: .left, width: zone, height: sideHeight)
                         .position(x: inset + zone / 2, y: sideTop + sideHeight / 2)
                     label(c).position(x: inset + zone + 30, y: sideTop + sideHeight / 2)
                 }
-                if let c = settings.rightAction.control {
+                if let c = settings.action(for: .right).control {
                     zoneShape(c, edge: .right, width: zone, height: sideHeight)
                         .position(x: w - inset - zone / 2, y: sideTop + sideHeight / 2)
                     label(c).position(x: w - inset - zone - 30, y: sideTop + sideHeight / 2)
                 }
-                if let c = settings.topAction.control {
+                if let c = settings.action(for: .top).control {
                     zoneShape(c, edge: .top, width: topEnd - topStart, height: topZone)
                         .position(x: (topStart + topEnd) / 2, y: inset + topZone / 2)
                     label(c).position(x: w / 2, y: inset + topZone + 22)

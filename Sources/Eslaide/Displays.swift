@@ -26,14 +26,12 @@ enum Displays {
 
     // MARK: Which display
 
-    /// The display the pointer is on.
-    static func underPointer() -> CGDirectDisplayID {
+    /// The display at a point, in global display coordinates.
+    static func at(_ point: CGPoint) -> CGDirectDisplayID {
         var id: CGDirectDisplayID = 0
         var count: UInt32 = 0
-        if CGGetDisplaysWithPoint(CursorLock.position, 1, &id, &count) == .success, count > 0 {
-            return id
-        }
-        return CGMainDisplayID()
+        if CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count > 0 { return id }
+        return builtIn
     }
 
     /// The built-in panel, falling back to the main display.
@@ -419,13 +417,13 @@ enum KeyboardBacklight {
 
     static func level() -> Double? {
         let sel = NSSelectorFromString("brightnessForKeyboard:")
-        guard let client, let id = keyboardID, let imp = client.method(for: sel) else { return nil }
+        guard let client, let id = keyboardID, client.responds(to: sel), let imp = client.method(for: sel) else { return nil }
         return Double(unsafeBitCast(imp, to: GetFn.self)(client, sel, id))
     }
 
     static func set(_ level: Double) {
         let sel = NSSelectorFromString("setBrightness:forKeyboard:")
-        guard let client, let id = keyboardID, let imp = client.method(for: sel) else { return }
+        guard let client, let id = keyboardID, client.responds(to: sel), let imp = client.method(for: sel) else { return }
         _ = unsafeBitCast(imp, to: SetFn.self)(client, sel, Float(max(0, min(1, level))), id)
     }
 }

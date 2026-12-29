@@ -17,6 +17,7 @@ let package = Package(
             name: "Eslaide",
             dependencies: ["MTBridge"],
             path: "Sources/Eslaide",
+            swiftSettings: [.define("ESLAIDE_DEV", .when(configuration: .debug))],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),

@@ -3,6 +3,7 @@
 #   Scripts/build.sh            build
 #   Scripts/build.sh install    build, copy to /Applications and open
 #
+# ESLAIDE_DEV=1                 include the README image generator and debug aids
 # ESLAIDE_IDENTITY=<hash>       certificate to sign with, if there are several
 # ESLAIDE_REQUIRE_IDENTITY=1    fail instead of signing ad-hoc (used to publish)
 set -euo pipefail
@@ -12,8 +13,10 @@ APP=build/Eslaide.app
 RES="$APP/Contents/Resources"
 
 echo "→ Compilando"
-swift build -c release --arch arm64 --arch x86_64
-BIN=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/Eslaide
+FLAGS=(-c release --arch arm64 --arch x86_64)
+if [ -n "${ESLAIDE_DEV:-}" ]; then FLAGS+=(-Xswiftc -DESLAIDE_DEV); fi
+swift build "${FLAGS[@]}"
+BIN=$(swift build "${FLAGS[@]}" --show-bin-path)/Eslaide
 
 echo "→ Montando o app"
 rm -rf "$APP"

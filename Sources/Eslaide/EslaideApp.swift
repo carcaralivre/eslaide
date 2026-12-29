@@ -21,10 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pauseWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if ESLAIDE_DEV
         Snapshot.runIfRequested()
+        openPanelIfRequested()
+        #endif
         DebugLog.write("launch \(Updater.currentVersion) from \(Bundle.main.bundlePath) trusted=\(MediaKeys.trusted)")
         NSApp.setActivationPolicy(.accessory)
-        openPanelIfRequested()
         AppState.shared.refresh()
         // Starts now if enabled, and stops listening altogether while paused.
         pauseWatch = Settings.shared.$enabled.removeDuplicates().sink { enabled in
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    #if ESLAIDE_DEV
     /// Debug aid: `Eslaide --open-panel` opens the menu bar panel after launch,
     /// switches tabs a few times and logs the panel's frame after each switch.
     private func openPanelIfRequested() {
@@ -129,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   screenTop - f.maxY, f.height))
         }
     }
+    #endif
 
     func applicationWillTerminate(_ notification: Notification) {
         TouchEngine.shared.stop()

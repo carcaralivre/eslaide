@@ -72,6 +72,13 @@ final class AppState: ObservableObject {
     }
 }
 
+private extension Finger {
+    init(_ t: ESTouch) {
+        self.init(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y,
+                  size: t.size, major: t.majorAxis, minor: t.minorAxis)
+    }
+}
+
 /// Turns raw trackpad frames into edge slides.
 ///
 /// A slide only starts when a single finger lands inside an edge and then moves
@@ -118,6 +125,11 @@ final class TouchEngine {
     private var notifyPort: IONotificationPortRef?
     private var watchdog: Timer?
 
+    /// Used from the trackpads' threads, under the lock.
+    private static var gate = newGate()
+    private static let gateLock = NSLock()
+    private static func newGate() -> FrameGate { FrameGate(width: Float(Settings.edgeWidthRange.upperBound)) }
+
     private let state = AppState.shared
     private let settings = Settings.shared
 
@@ -127,18 +139,18 @@ final class TouchEngine {
         phase = .idle
         activeDevice = nil
         CursorLock.prepare()
+        Self.gateLock.lock()
+        Self.gate = Self.newGate()
+        Self.gateLock.unlock()
         let count = ESMultitouchStart { device, touches, count, _ in
-            var fingers: [Finger] = []
-            if let touches {
-                fingers.reserveCapacity(Int(count))
-                for i in 0..<Int(count) {
-                    let t = touches[i]
-                    // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
-                    guard t.state == 3 || t.state == 4 else { continue }
-                    fingers.append(Finger(id: t.identifier, x: t.normalized.position.x, y: t.normalized.position.y,
-                                          size: t.size, major: t.majorAxis, minor: t.minorAxis))
-                }
-            }
+            // 3 = make touch, 4 = touching. Hover and lift-off are ignored.
+            let down = UnsafeBufferPointer(start: touches, count: touches == nil ? 0 : Int(count))
+                .lazy.filter { $0.state == 3 || $0.state == 4 }
+            TouchEngine.gateLock.lock()
+            let passes = TouchEngine.gate.lets(down.first.map(Finger.init), count: down.count, from: device)
+            TouchEngine.gateLock.unlock()
+            guard passes else { return }
+            let fingers = down.map(Finger.init) as [Finger]
             DispatchQueue.main.async { TouchEngine.shared.handle(device: device, fingers) }
         }
         state.trackpadCount = Int(count)
@@ -236,7 +248,7 @@ final class TouchEngine {
                 return
             }
             if edges.contains(where: { settings.action(for: $0) == .brightness }) {
-                Displays.rereadLevel(of: Self.display(at: CursorLock.position))
+                Displays.rereadLevel(of: Displays.at(CursorLock.position))
             }
             DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
             phase = .candidate(SlideCandidate(start: f, edges: edges), cursor: CursorLock.position)
@@ -290,7 +302,7 @@ final class TouchEngine {
         state.refresh()
         state.accessibilityGranted = MediaKeys.trusted
 
-        let display = control == .brightness ? Self.display(at: cursor) : Displays.builtIn
+        let display = control == .brightness ? Displays.at(cursor) : Displays.builtIn
         // A monitor plugged in just now: not known yet how to reach it.
         if control == .brightness, Displays.method(for: display) == nil {
             phase = .ignored
@@ -374,13 +386,6 @@ final class TouchEngine {
     /// Contact size for the log, to calibrate palm rejection.
     private static func describe(_ f: Finger) -> String {
         String(format: "size=%.2f major=%.2f minor=%.2f", f.size, f.major, f.minor)
-    }
-
-    private static func display(at point: CGPoint) -> CGDirectDisplayID {
-        var id: CGDirectDisplayID = 0
-        var count: UInt32 = 0
-        if CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count > 0 { return id }
-        return Displays.builtIn
     }
 
     /// If the trackpad goes quiet mid-slide (sleep, disconnect), give the pointer back.

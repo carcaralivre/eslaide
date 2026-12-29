@@ -30,3 +30,20 @@ jobs:
           }
       - name: Montar o app
         run: Scripts/build.sh
+      - name: Abrir o app e gerar as telas
+        run: |
+          APP=build/Eslaide.app/Contents/MacOS/Eslaide
+          "$APP" & PID=$!
+          sleep 8
+          kill -0 $PID || { echo "::error::O app fechou sozinho ao abrir"; exit 1; }
+          kill $PID
+          if strings -a "$APP" | grep -q '/Users/'; then echo "::error::Caminhos locais no binário"; exit 1; fi
+          ESLAIDE_DEV=1 Scripts/build.sh
+          mkdir -p telas
+          "$APP" --readme telas
+          "$APP" --snapshot telas
+          ls -l telas
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telas
+          path: telas

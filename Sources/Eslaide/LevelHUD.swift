@@ -32,10 +32,11 @@ enum LevelHUD {
         model.level = level
         let area = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: area.maxX - size.width - 12, y: area.maxY - size.height - 12))
-        panel.alphaValue = 1
+        hide?.cancel()
+        // Through the animator, to stop a fade-out that is still running.
+        NSAnimationContext.runAnimationGroup { $0.duration = 0; panel.animator().alphaValue = 1 }
         panel.orderFrontRegardless()
 
-        hide?.cancel()
         let work = DispatchWorkItem {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.25; panel.animator().alphaValue = 0 }
         }

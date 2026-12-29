@@ -1,9 +1,11 @@
+#if ESLAIDE_DEV
 import AppKit
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Image generators, run from the built app and exit right after:
+/// Image generators, only in development builds (`ESLAIDE_DEV=1 Scripts/build.sh`).
+/// Run from the built app and exit right after:
 ///
 ///   Eslaide --snapshot <dir>   quick PNGs of the panel (no native controls)
 ///   Eslaide --readme <dir>     README images: panel tabs, welcome window and
@@ -147,3 +149,4 @@ private struct PanelFrame<Content: View>: View {
             )
     }
 }
+#endif

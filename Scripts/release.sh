@@ -24,6 +24,7 @@ if [ "$VERSION" != "$CURRENT" ]; then
 fi
 
 if [ "${2:-}" = "publish" ]; then export ESLAIDE_REQUIRE_IDENTITY=1; fi
+unset ESLAIDE_DEV
 Scripts/build.sh
 rm -f build/Eslaide.zip
 ditto -c -k --keepParent build/Eslaide.app build/Eslaide.zip

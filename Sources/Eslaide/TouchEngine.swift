@@ -8,8 +8,10 @@ final class AppState: ObservableObject {
 
     @Published var volume: Double = 0
     @Published var muted = false
-    /// Built-in display brightness (or the display being slid right now).
+    /// Brightness of `brightnessDisplay` (or the display being slid right now).
     @Published var brightness: Double = 0
+    /// The display the panel is open on.
+    @Published var panelDisplay: CGDirectDisplayID?
     @Published var keyboard: Double = 0
     @Published var trackpadCount = 0
     /// The edge being slid right now, and where the finger is (0…1, origin bottom-left).
@@ -21,13 +23,19 @@ final class AppState: ObservableObject {
     /// Set by the README image generator so demo levels aren't overwritten.
     var frozen = false
 
+    /// The display the panel shows and changes the brightness of.
+    var brightnessDisplay: CGDirectDisplayID {
+        if let panelDisplay, Displays.online.contains(panelDisplay) { return panelDisplay }
+        return Displays.builtIn
+    }
+
     func refresh() {
         guard !frozen else { return }
         if let v = SystemVolume.current() {
             volume = Double(v.level)
             muted = v.muted
         }
-        if let b = Displays.brightness(of: Displays.builtIn) {
+        if let b = Displays.brightness(of: brightnessDisplay) {
             brightness = b
         }
         if let k = KeyboardBacklight.level() {
@@ -56,7 +64,7 @@ final class AppState: ObservableObject {
             if applyToSystem { SystemVolume.set(Float(v), feedback: feedback) }
         case .brightness:
             brightness = v
-            if applyToSystem { Displays.setBrightness(v, of: display ?? Displays.builtIn) }
+            if applyToSystem { Displays.setBrightness(v, of: display ?? brightnessDisplay) }
         case .keyboard:
             keyboard = v
             if applyToSystem { KeyboardBacklight.set(v) }
@@ -88,6 +96,8 @@ final class TouchEngine {
         var lastStep: Int
         /// Press the system keys (system HUD) instead of setting levels directly.
         let usesKeys: Bool
+        /// Show Eslaide's own level: macOS has none for external monitors.
+        let showsHUD: Bool
         let display: CGDirectDisplayID
     }
 
@@ -225,6 +235,9 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
+            if edges.contains(where: { settings.action(for: $0) == .brightness }) {
+                Displays.rereadLevel(of: Self.display(at: CursorLock.position))
+            }
             DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
             phase = .candidate(SlideCandidate(start: f, edges: edges), cursor: CursorLock.position)
 
@@ -304,7 +317,8 @@ final class TouchEngine {
         phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
                                anchor: coordinate,
                                anchorValue: value, lastStep: Int((value * steps).rounded()),
-                               usesKeys: usesKeys, display: display))
+                               usesKeys: usesKeys,
+                               showsHUD: !systemHandles && settings.usesSystemKeys, display: display))
         state.activeEdge = edge
         state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
         startWatchdog()
@@ -334,6 +348,7 @@ final class TouchEngine {
             } else {
                 state.set(slide.control, to: value, display: slide.display,
                           feedback: slide.control == .volume && settings.volumeSound)
+                if slide.showsHUD { LevelHUD.show(slide.control, level: value, on: slide.display) }
             }
             if step == 0 || step == Int(steps) {
                 Haptics.limit(on: slide.device)

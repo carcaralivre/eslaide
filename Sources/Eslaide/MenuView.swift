@@ -45,13 +45,13 @@ struct MenuView: View {
         .padding(Self.padding)
         .frame(width: Self.width)
         .fontDesign(.rounded)
-        .background(WindowReader { window = $0 })
+        .background(WindowReader { found in
+            if window !== found { window = found }
+            place(on: found?.screen)
+        })
         .readHeight { fitWindow(toHeight: $0) }
         .onAppear {
-            // Room below the menu bar; a tab taller than this scrolls.
-            if let screen = NSScreen.main {
-                layout.maxHeight = screen.visibleFrame.height - 12
-            }
+            place(on: window?.screen ?? NSScreen.main)
             state.refresh()
             state.accessibilityGranted = MediaKeys.trusted
             settings.refreshLoginItem()
@@ -64,9 +64,31 @@ struct MenuView: View {
             poll?.invalidate()
             poll = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { note in
+            if let window, note.object as? NSWindow === window { place(on: window.screen) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: MenuView.debugTab)) { note in
             if let t = note.object as? Tab { tab = t }
         }
+    }
+
+    /// Adapts to the screen the panel opened on.
+    private func place(on screen: NSScreen?) {
+        guard let screen else { return }
+        // Room below the menu bar; a tab taller than this scrolls.
+        let height = screen.visibleFrame.height - 12
+        if layout.maxHeight != height { layout.maxHeight = height }
+        if let display = screen.displayID, state.panelDisplay != display {
+            state.panelDisplay = display
+            Displays.rereadLevel(of: display)
+            state.refresh()
+        }
+    }
+
+    /// Says which display it is when there is more than one.
+    private var brightnessTitle: String {
+        guard !state.frozen, NSScreen.screens.count > 1 else { return Control.brightness.title }
+        return "\(Control.brightness.title) · \(Displays.name(of: state.brightnessDisplay))"
     }
 
     /// The panel grows with each tab. Only if a tab is taller than the screen
@@ -159,7 +181,7 @@ struct MenuView: View {
             .accessibilityHidden(true)
         if !state.accessibilityGranted { permissionCard }
         Card {
-            ControlSlider(control: .brightness, value: binding(.brightness))
+            ControlSlider(control: .brightness, title: brightnessTitle, value: binding(.brightness))
             ControlSlider(control: .volume, value: binding(.volume))
             if KeyboardBacklight.isAvailable {
                 ControlSlider(control: .keyboard, value: binding(.keyboard))
@@ -293,7 +315,7 @@ struct MenuView: View {
             if let app = HUDReplacementApps.running { return "Usando o aviso do \(app)." }
             return "Usa o do Vorssaint quando ele estiver aberto."
         case .system:
-            return "Sempre o aviso padrão do Mac."
+            return "O aviso padrão do Mac. Em monitores externos, o do Eslaide."
         case .otherApp:
             return "Muda o nível direto e deixa outro app mostrar o aviso."
         }
@@ -584,6 +606,7 @@ struct SettingRow<Accessory: View>: View {
 /// keys when macOS keyboard navigation is on.
 struct ControlSlider: View {
     var control: Control
+    var title: String?
     @Binding var value: Double
 
     private func step(by steps: Double) {
@@ -593,8 +616,9 @@ struct ControlSlider: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(control.title)
+                Text(title ?? control.title)
                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
                 Spacer()
                 Text("\(Int((value * 100).rounded()))%")
                     .font(.system(size: 12, weight: .medium, design: .rounded))
@@ -636,7 +660,7 @@ struct ControlSlider: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(control.title)
+        .accessibilityLabel(title ?? control.title)
         .accessibilityValue("\(Int((value * 100).rounded()))%")
         .accessibilityAdjustableAction { direction in
             switch direction {

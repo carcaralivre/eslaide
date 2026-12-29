@@ -17,6 +17,8 @@ enum Displays {
     private static var methods: [CGDirectDisplayID: Method] = [:]
     /// Last level read from or set over DDC, since reading it back is slow.
     private static var ddcLevels: [CGDirectDisplayID: Double] = [:]
+    /// When each monitor's level was last read or set over DDC.
+    private static var ddcTouched: [CGDirectDisplayID: Date] = [:]
     /// Goes up on every `refresh`, so answers from an older one are dropped.
     private static var generation = 0
     /// A monitor that is still waking up may not answer DDC at first.
@@ -49,10 +51,7 @@ enum Displays {
     static func isBuiltIn(_ id: CGDirectDisplayID) -> Bool { CGDisplayIsBuiltin(id) != 0 }
 
     static func name(of id: CGDirectDisplayID) -> String {
-        let screen = NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }
-        return screen?.localizedName ?? "Tela"
+        NSScreen.screens.first { $0.displayID == id }?.localizedName ?? "Tela"
     }
 
     /// How a display's brightness is set, or nil while that is being found out.
@@ -98,6 +97,7 @@ enum Displays {
             let old = methods[id]
             if let level = levels[id] {
                 ddcLevels[id] = level
+                ddcTouched[id] = Date()
                 methods[id] = .ddc
             } else if old == nil || lastAttempt {
                 methods[id] = .dimming
@@ -132,6 +132,19 @@ enum Displays {
         }
     }
 
+    /// Reads a monitor's level again in the background, since its own buttons may
+    /// have changed it.
+    static func rereadLevel(of id: CGDirectDisplayID) {
+        guard methods[id] == .ddc, Date().timeIntervalSince(ddcTouched[id] ?? .distantPast) > 5 else { return }
+        let asked = Date()
+        ddcTouched[id] = asked
+        DDC.readLevels(of: [id]) { levels in
+            // Too late if a slide has started from the old level or set a new one.
+            guard let level = levels[id], ddcTouched[id] == asked, !TouchEngine.shared.isSliding else { return }
+            ddcLevels[id] = level
+        }
+    }
+
     static func setBrightness(_ level: Double, of id: CGDirectDisplayID) {
         let v = max(0, min(1, level))
         switch method(for: id) {
@@ -139,6 +152,7 @@ enum Displays {
             ESBrightnessSet(id, Float(v))
         case .ddc:
             ddcLevels[id] = v
+            ddcTouched[id] = Date()
             DDC.write(v, to: id)
         case .dimming:
             Dimmer.set(v, on: id)
@@ -224,30 +238,52 @@ final class DDC {
 
     // MARK: On the queue
 
-    /// The DDC channel for a display. External displays are matched to the
-    /// system's external video outputs in order, which is exact with one monitor.
+    /// The DDC channel for a display, or nil if there is none or it isn't certain
+    /// which of the video outputs it is on.
     private static func connection(to id: CGDirectDisplayID) -> DDC? {
         if let d = connections[id] { return d }
-        guard let create, CGDisplayIsBuiltin(id) == 0 else { return nil }
-        let externals = Displays.online.filter { CGDisplayIsBuiltin($0) == 0 }
-        guard let index = externals.firstIndex(of: id) else { return nil }
-
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPAVServiceProxy"), &iterator) == KERN_SUCCESS else { return nil }
-        defer { IOObjectRelease(iterator) }
-        var services: [CFTypeRef] = []
-        while case let entry = IOIteratorNext(iterator), entry != 0 {
-            defer { IOObjectRelease(entry) }
-            let location = IORegistryEntryCreateCFProperty(entry, "Location" as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? String
-            if location == "External", let av = create(kCFAllocatorDefault, entry)?.takeRetainedValue() {
-                services.append(av)
-            }
-        }
-        guard index < services.count else { return nil }
-        let ddc = DDC(service: services[index])
+        guard create != nil, CGDisplayIsBuiltin(id) == 0 else { return nil }
+        let displays = Displays.online.filter { CGDisplayIsBuiltin($0) == 0 }.map { (id: $0, location: location(of: $0)) }
+        let outputs = externalOutputs()
+        guard let index = DisplayMatcher.match(displays: displays, outputs: outputs.map(\.location))[id] else { return nil }
+        let ddc = DDC(service: outputs[index].service)
         connections[id] = ddc
         return ddc
+    }
+
+    private typealias InfoFn = @convention(c) (CGDirectDisplayID) -> Unmanaged<CFDictionary>?
+    private static let displayInfo = dlsym(
+        dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_NOW),
+        "CoreDisplay_DisplayCreateInfoDictionary").map { unsafeBitCast($0, to: InfoFn.self) }
+
+    /// Device tree path of the framebuffer that drives a display.
+    private static func location(of id: CGDirectDisplayID) -> String? {
+        (displayInfo?(id)?.takeRetainedValue() as? [String: Any])?["IODisplayLocation"] as? String
+    }
+
+    /// The external video outputs and the framebuffer each one belongs to. In the
+    /// device tree, an output comes right after its framebuffer.
+    private static func externalOutputs() -> [(location: String?, service: CFTypeRef)] {
+        var iterator: io_iterator_t = 0
+        guard let create, IORegistryEntryCreateIterator(IORegistryGetRootEntry(kIOMainPortDefault), kIOServicePlane,
+                                                        IOOptionBits(kIORegistryIterateRecursively), &iterator) == KERN_SUCCESS
+        else { return [] }
+        defer { IOObjectRelease(iterator) }
+        var framebuffer: String?
+        var outputs: [(location: String?, service: CFTypeRef)] = []
+        while case let entry = IOIteratorNext(iterator), entry != 0 {
+            defer { IOObjectRelease(entry) }
+            if ["AppleCLCD2", "IOMobileFramebufferShim"].contains(where: { IOObjectConformsTo(entry, $0) != 0 }) {
+                framebuffer = IORegistryEntryCopyPath(entry, kIOServicePlane)?.takeRetainedValue() as String?
+            } else if IOObjectConformsTo(entry, "DCPAVServiceProxy") != 0 {
+                let side = IORegistryEntryCreateCFProperty(entry, "Location" as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? String
+                if side == "External", let service = create(kCFAllocatorDefault, entry)?.takeRetainedValue() {
+                    outputs.append((framebuffer, service))
+                }
+            }
+        }
+        return outputs
     }
 
     /// Reads VCP 0x10 (luminance). Returns nil if the monitor doesn't answer.

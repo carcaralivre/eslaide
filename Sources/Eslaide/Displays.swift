@@ -271,7 +271,7 @@ final class DDC {
         var outputs: [(location: String?, service: CFTypeRef)] = []
         while case let entry = IOIteratorNext(iterator), entry != 0 {
             defer { IOObjectRelease(entry) }
-            if ["AppleCLCD2", "IOMobileFramebufferShim"].contains(where: { IOObjectConformsTo(entry, $0) != 0 }) {
+            if IOObjectConformsTo(entry, "AppleCLCD2") != 0 || IOObjectConformsTo(entry, "IOMobileFramebufferShim") != 0 {
                 framebuffer = IORegistryEntryCopyPath(entry, kIOServicePlane)?.takeRetainedValue() as String?
             } else if IOObjectConformsTo(entry, "DCPAVServiceProxy") != 0 {
                 let side = IORegistryEntryCreateCFProperty(entry, "Location" as CFString, kCFAllocatorDefault, 0)?

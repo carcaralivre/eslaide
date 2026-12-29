@@ -150,12 +150,17 @@ final class Updater: ObservableObject {
         }
 
         do {
-            _ = try fm.replaceItemAt(target, withItemAt: app, options: .usingNewMetadataOnly)
+            try swap(target, with: app)
             return .success(())
         } catch {
             NSLog("Eslaide: update swap failed: \(error)")
             return .failure(UpdateError("Não consegui instalar a atualização."))
         }
+    }
+
+    /// Puts `new` in the place of `target`, or throws and leaves `target` as it was.
+    static func swap(_ target: URL, with new: URL) throws {
+        _ = try FileManager.default.replaceItemAt(target, withItemAt: new, options: .usingNewMetadataOnly)
     }
 
     private static func run(_ tool: String, _ arguments: [String]) -> Bool {

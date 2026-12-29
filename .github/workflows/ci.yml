@@ -30,6 +30,10 @@ jobs:
           }
       - name: Montar o app
         run: Scripts/build.sh
+      - name: Conferir a regra de assinatura
+        run: |
+          csreq -r='=identifier "app.eslaide.Eslaide" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"' -t
+          codesign -dv build/Eslaide.app 2>&1 | grep flags=
       - name: Abrir o app e gerar as telas
         run: |
           APP=build/Eslaide.app/Contents/MacOS/Eslaide
@@ -43,7 +47,7 @@ jobs:
           "$APP" --readme telas
           "$APP" --snapshot telas
           ls -l telas
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: telas
           path: telas

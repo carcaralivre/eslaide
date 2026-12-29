@@ -69,6 +69,7 @@ enum Displays {
         let online = self.online
         methods = methods.filter { online.contains($0.key) && $0.value != .native }
         ddcLevels = ddcLevels.filter { online.contains($0.key) }
+        ddcTouched = ddcTouched.filter { online.contains($0.key) }
         Dimmer.reapplyAll()
         DDC.forgetConnections()
         probe(online.filter { method(for: $0) != .native }, attempt: 0)
@@ -76,17 +77,17 @@ enum Displays {
 
     private static func probe(_ ids: [CGDirectDisplayID], attempt: Int) {
         guard !ids.isEmpty else { return }
-        let generation = self.generation
-        DDC.readLevels(of: ids) { settle(ids, levels: $0, attempt: attempt, generation: generation) }
+        let generation = self.generation, asked = Date()
+        DDC.readLevels(of: ids) { settle(ids, levels: $0, asked: asked, attempt: attempt, generation: generation) }
     }
 
     private static func settle(_ ids: [CGDirectDisplayID], levels: [CGDirectDisplayID: Double],
-                               attempt: Int, generation: Int) {
+                               asked: Date, attempt: Int, generation: Int) {
         guard generation == self.generation else { return }
         // Don't switch methods under a moving finger.
         guard !TouchEngine.shared.isSliding else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                settle(ids, levels: levels, attempt: attempt, generation: generation)
+                settle(ids, levels: levels, asked: asked, attempt: attempt, generation: generation)
             }
             return
         }
@@ -94,8 +95,8 @@ enum Displays {
         for id in ids {
             let old = methods[id]
             if let level = levels[id] {
-                ddcLevels[id] = level
-                ddcTouched[id] = Date()
+                // Unless the user has changed it since.
+                if ddcTouched[id] ?? .distantPast < asked { ddcLevels[id] = level }
                 methods[id] = .ddc
             } else if old == nil || lastAttempt {
                 methods[id] = .dimming

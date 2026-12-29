@@ -2,6 +2,31 @@
 
 Código auditado: commit `cd2b6cf` (versão 1.4.1), mais o `Eslaide.zip` público da release v1.4.1, lido sem executar.
 
+## Situação das correções
+
+Os nove lotes foram aplicados no branch `claude/happy-wozniak-y70dwb`. O texto abaixo descreve o app **antes** deles, e as linhas citadas são do commit `cd2b6cf`.
+
+| Itens | Situação |
+| --- | --- |
+| A1, A2, A3, A4, A5, A6 | Corrigidos no código |
+| M1, M2, M3, M4, M5, M6, M7, M8 | Corrigidos no código |
+| M9 | Parcial: caminhos locais removidos. O e-mail só sai com outro tipo de certificado, e as releases antigas continuam no ar |
+| B1 a B9, B11, B12 | Corrigidos |
+| B10 | Corrigido, exceto o timer de 120 Hz, mantido porque é a única trava do ponteiro sem a permissão de Acessibilidade |
+
+**Verificado:** compilação, testes, montagem e abertura do app em macOS, no GitHub Actions.
+
+**Falta conferir em um Mac de verdade**, porque depende de trackpad, monitores e permissões:
+
+1. Deslizar nas três bordas, com vibração e aviso, agora com hardened runtime.
+2. Clicar durante o deslize e selecionar texto começando pela borda.
+3. Revogar a Acessibilidade com o app aberto, tendo outra forma de acessar o Mac.
+4. Digitar com a palma apoiada na borda (a detecção de digitação mudou de método).
+5. Monitor externo: brilho, reconexão, suspensão e, se possível, dois ao mesmo tempo.
+6. Painel com VoiceOver, no modo claro e escuro.
+7. Compilar com o seu certificado e atualizar a partir da 1.4.1 instalada, antes de publicar.
+8. Gerar de novo as imagens do README, que ainda mostram as cores antigas dos botões.
+
 ## O que é o app
 
 Utilitário de barra de menus para macOS 13+, em Swift/SwiftUI com uma ponte em C. Um dedo deslizando nas bordas do trackpad controla volume, brilho e luz do teclado.

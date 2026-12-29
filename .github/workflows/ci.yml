@@ -32,8 +32,16 @@ jobs:
         run: Scripts/build.sh
       - name: Conferir a regra de assinatura
         run: |
-          csreq -r='=identifier "app.eslaide.Eslaide" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"' -t
-          codesign -dv build/Eslaide.app 2>&1 | grep flags=
+          # A mesma regra do build.sh, aqui sem certificado e com um time fictício.
+          RULE='identifier "app.eslaide.Eslaide" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"'
+          cp -R build/Eslaide.app regra.app
+          codesign --force --options runtime --sign - "-r=designated => $RULE" regra.app
+          codesign -d -r- regra.app 2>/dev/null | grep 'subject.OU'
+          # A leitura que o release.sh faz, usada para conferir o próprio app.
+          REAL=$(codesign -d -r- build/Eslaide.app 2>/dev/null | sed -n 's/^.*designated => //p')
+          codesign --verify --strict -R="$REAL" build/Eslaide.app
+          if codesign --verify -R="$RULE" build/Eslaide.app 2>/dev/null; then echo "::error::A regra aceitou outra assinatura"; exit 1; fi
+          rm -r regra.app
       - name: Abrir o app e gerar as telas
         run: |
           APP=build/Eslaide.app/Contents/MacOS/Eslaide

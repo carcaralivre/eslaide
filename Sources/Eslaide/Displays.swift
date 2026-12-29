@@ -15,8 +15,12 @@ enum Displays {
     }
 
     private static var methods: [CGDirectDisplayID: Method] = [:]
-    /// Last level set over DDC, since reading it back is slow.
+    /// Last level read from or set over DDC, since reading it back is slow.
     private static var ddcLevels: [CGDirectDisplayID: Double] = [:]
+    /// Goes up on every `refresh`, so answers from an older one are dropped.
+    private static var generation = 0
+    /// A monitor that is still waking up may not answer DDC at first.
+    private static let retryDelays: [TimeInterval] = [3, 10]
 
     // MARK: Which display
 
@@ -51,27 +55,65 @@ enum Displays {
         return screen?.localizedName ?? "Tela"
     }
 
-    static func method(for id: CGDirectDisplayID) -> Method {
+    /// How a display's brightness is set, or nil while that is being found out.
+    static func method(for id: CGDirectDisplayID) -> Method? {
         if let m = methods[id] { return m }
-        let m: Method
         var value: Float = 0
-        if ESBrightnessGet(id, &value) {
-            m = .native
-        } else if let level = DDC.forDisplay(id)?.readBrightness() {
-            ddcLevels[id] = level
-            m = .ddc
-        } else {
-            m = .dimming
-        }
-        methods[id] = m
-        NSLog("Eslaide: brightness on \(name(of: id)) via \(m)")
-        return m
+        guard ESBrightnessGet(id, &value) else { return nil }
+        methods[id] = .native
+        return .native
     }
 
-    /// Forget cached methods, e.g. after a monitor is plugged in or out.
-    static func reset() {
-        methods.removeAll()
-        ddcLevels.removeAll()
+    /// Works out each display's method again: at launch, after wake and when a
+    /// monitor is plugged in or out. Monitors are asked in the background;
+    /// meanwhile each one keeps the method it had.
+    static func refresh() {
+        generation += 1
+        let online = self.online
+        methods = methods.filter { online.contains($0.key) && $0.value != .native }
+        ddcLevels = ddcLevels.filter { online.contains($0.key) }
+        Dimmer.reapplyAll()
+        DDC.forgetConnections()
+        probe(online.filter { method(for: $0) != .native }, attempt: 0)
+    }
+
+    private static func probe(_ ids: [CGDirectDisplayID], attempt: Int) {
+        guard !ids.isEmpty else { return }
+        let generation = self.generation
+        DDC.readLevels(of: ids) { settle(ids, levels: $0, attempt: attempt, generation: generation) }
+    }
+
+    private static func settle(_ ids: [CGDirectDisplayID], levels: [CGDirectDisplayID: Double],
+                               attempt: Int, generation: Int) {
+        guard generation == self.generation else { return }
+        // Don't switch methods under a moving finger.
+        guard !TouchEngine.shared.isSliding else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                settle(ids, levels: levels, attempt: attempt, generation: generation)
+            }
+            return
+        }
+        let lastAttempt = attempt == retryDelays.count
+        for id in ids {
+            let old = methods[id]
+            if let level = levels[id] {
+                ddcLevels[id] = level
+                methods[id] = .ddc
+            } else if old == nil || lastAttempt {
+                methods[id] = .dimming
+            }
+            if methods[id] != old, let method = methods[id] {
+                NSLog("Eslaide: brightness on \(name(of: id)) via \(method)")
+            }
+        }
+        Dimmer.reapplyAll()
+
+        let silent = ids.filter { levels[$0] == nil }
+        guard !silent.isEmpty, !lastAttempt else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + retryDelays[attempt]) {
+            guard generation == self.generation else { return }
+            probe(silent, attempt: attempt + 1)
+        }
     }
 
     // MARK: Brightness
@@ -85,6 +127,8 @@ enum Displays {
             return ddcLevels[id] ?? 0.5
         case .dimming:
             return Dimmer.level(of: id)
+        case nil:
+            return nil
         }
     }
 
@@ -95,9 +139,11 @@ enum Displays {
             ESBrightnessSet(id, Float(v))
         case .ddc:
             ddcLevels[id] = v
-            DDC.forDisplay(id)?.writeBrightness(v)
+            DDC.write(v, to: id)
         case .dimming:
             Dimmer.set(v, on: id)
+        case nil:
+            break
         }
     }
 }
@@ -105,6 +151,9 @@ enum Displays {
 // MARK: - DDC
 
 /// Talks to an external monitor over DDC/CI (Apple Silicon).
+///
+/// Monitors take tens of milliseconds to answer, so all of it happens on one
+/// background queue; the main thread only asks for reads and writes.
 final class DDC {
     private typealias CreateFn = @convention(c) (CFAllocator?, io_service_t) -> Unmanaged<CFTypeRef>?
     private typealias IOFn = @convention(c) (CFTypeRef, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> Int32
@@ -115,19 +164,70 @@ final class DDC {
     private static let readI2C = dlsym(iokit, "IOAVServiceReadI2C").map { unsafeBitCast($0, to: IOFn.self) }
 
     private static let queue = DispatchQueue(label: "eslaide.ddc", qos: .userInitiated)
-    private static var cache: [CGDirectDisplayID: DDC] = [:]
+    // Only touched on `queue`.
+    private static var connections: [CGDirectDisplayID: DDC] = [:]
+    private static var failedWrites: [CGDirectDisplayID: Int] = [:]
+    /// Levels waiting to be written. Only the latest one per monitor matters.
+    private static var pending: [CGDirectDisplayID: Double] = [:]
+    private static let lock = NSLock()
 
     private let service: CFTypeRef
     private var maxValue = 100
-    private let lock = NSLock()
-    private var pending: Double?
 
     private init(service: CFTypeRef) { self.service = service }
 
+    // MARK: From the main thread
+
+    /// Reads the brightness of each monitor and hands back, on the main thread,
+    /// those that answered.
+    static func readLevels(of ids: [CGDirectDisplayID], completion: @escaping ([CGDirectDisplayID: Double]) -> Void) {
+        queue.async {
+            var levels: [CGDirectDisplayID: Double] = [:]
+            for id in ids {
+                if let level = connection(to: id)?.readBrightness() {
+                    levels[id] = level
+                } else {
+                    connections[id] = nil
+                }
+            }
+            DispatchQueue.main.async { completion(levels) }
+        }
+    }
+
+    static func write(_ level: Double, to id: CGDirectDisplayID) {
+        lock.lock()
+        let queued = pending.updateValue(level, forKey: id) != nil
+        lock.unlock()
+        guard !queued else { return }
+        queue.async {
+            lock.lock()
+            let value = pending.removeValue(forKey: id)
+            lock.unlock()
+            guard let value else { return }
+            if connection(to: id)?.writeBrightness(value) == true {
+                failedWrites[id] = 0
+                return
+            }
+            // The monitor stopped listening: find out again how to reach it.
+            failedWrites[id, default: 0] += 1
+            if failedWrites[id] == 3 {
+                failedWrites[id] = 0
+                DispatchQueue.main.async { Displays.refresh() }
+            }
+        }
+    }
+
+    /// A connection stops working once its monitor is unplugged.
+    static func forgetConnections() {
+        queue.async { connections.removeAll() }
+    }
+
+    // MARK: On the queue
+
     /// The DDC channel for a display. External displays are matched to the
     /// system's external video outputs in order, which is exact with one monitor.
-    static func forDisplay(_ id: CGDirectDisplayID) -> DDC? {
-        if let d = cache[id] { return d }
+    private static func connection(to id: CGDirectDisplayID) -> DDC? {
+        if let d = connections[id] { return d }
         guard let create, CGDisplayIsBuiltin(id) == 0 else { return nil }
         let externals = Displays.online.filter { CGDisplayIsBuiltin($0) == 0 }
         guard let index = externals.firstIndex(of: id) else { return nil }
@@ -146,12 +246,12 @@ final class DDC {
         }
         guard index < services.count else { return nil }
         let ddc = DDC(service: services[index])
-        cache[id] = ddc
+        connections[id] = ddc
         return ddc
     }
 
     /// Reads VCP 0x10 (luminance). Returns nil if the monitor doesn't answer.
-    func readBrightness() -> Double? {
+    private func readBrightness() -> Double? {
         guard let write = DDC.writeI2C, let read = DDC.readI2C else { return nil }
         var request: [UInt8] = [0x82, 0x01, 0x10, 0]
         request[3] = DDC.checksum(request.dropLast())
@@ -174,28 +274,18 @@ final class DDC {
         return nil
     }
 
-    /// Writes are coalesced on a background queue: monitors are slow to answer.
-    func writeBrightness(_ level: Double) {
-        lock.lock()
-        let queued = pending != nil
-        pending = level
-        lock.unlock()
-        guard !queued else { return }
-        DDC.queue.async { [self] in
-            lock.lock()
-            let value = pending
-            pending = nil
-            lock.unlock()
-            guard let value, let write = DDC.writeI2C else { return }
-            let raw = Int((value * Double(maxValue)).rounded())
-            var packet: [UInt8] = [0x84, 0x03, 0x10, UInt8(raw >> 8), UInt8(raw & 0xFF), 0]
-            packet[5] = DDC.checksum(packet.dropLast())
-            for _ in 0..<2 {
-                if write(service, 0x37, 0x51, &packet, UInt32(packet.count)) == 0 { break }
-                usleep(20_000)
-            }
+    /// Returns false if the monitor didn't take it.
+    private func writeBrightness(_ level: Double) -> Bool {
+        guard let write = DDC.writeI2C else { return false }
+        let raw = Int((level * Double(maxValue)).rounded())
+        var packet: [UInt8] = [0x84, 0x03, 0x10, UInt8(raw >> 8), UInt8(raw & 0xFF), 0]
+        packet[5] = DDC.checksum(packet.dropLast())
+        for _ in 0..<2 {
+            let ok = write(service, 0x37, 0x51, &packet, UInt32(packet.count)) == 0
             usleep(20_000)
+            if ok { return true }
         }
+        return false
     }
 
     private static func checksum<C: Collection>(_ bytes: C) -> UInt8 where C.Element == UInt8 {
@@ -234,7 +324,12 @@ enum Dimmer {
 
     /// Re-applies remembered levels (at launch, after wake, after display changes).
     static func reapplyAll() {
-        let dimmed = Displays.online.filter { Displays.method(for: $0) == .dimming && level(of: $0) < 0.999 }
+        let online = Displays.online
+        // A monitor that started answering DDC gets its normal picture back.
+        for (id, table) in dimming.originals where online.contains(id) && Displays.method(for: id) != .dimming {
+            write(table, to: id)
+        }
+        let dimmed = online.filter { Displays.method(for: $0) == .dimming && level(of: $0) < 0.999 }
         dimming.keepOnly(Set(dimmed))
         for id in dimmed { apply(level(of: id), on: id) }
     }

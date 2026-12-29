@@ -322,6 +322,11 @@ final class TouchEngine {
         state.accessibilityGranted = MediaKeys.trusted
 
         let display = control == .brightness ? Self.display(at: cursor) : Displays.builtIn
+        // A monitor plugged in just now: not known yet how to reach it.
+        if control == .brightness, Displays.method(for: display) == nil {
+            phase = .ignored
+            return
+        }
         let systemHandles = control != .brightness || Displays.isBuiltIn(display)
         let usesKeys = state.accessibilityGranted && settings.usesSystemKeys && systemHandles
 

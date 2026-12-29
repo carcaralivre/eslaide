@@ -16,6 +16,8 @@ struct EslaideApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var displayRefresh: DispatchWorkItem?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Snapshot.runIfRequested()
         DebugLog.write("launch \(Updater.currentVersion) from \(Bundle.main.bundlePath) trusted=\(MediaKeys.trusted)")
@@ -24,16 +26,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppState.shared.refresh()
         TouchEngine.shared.start()
         setUpAccessibility()
-        Dimmer.reapplyAll()
+        Displays.refresh()
         Updater.shared.start()
         Onboarding.shared.showIfNeeded()
 
-        // A monitor was plugged in or out: work out each display's brightness method again.
+        // A monitor was plugged in or out: work out each display's brightness
+        // method again. One change sends several of these in a row.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { _ in
-            Displays.reset()
+        ) { [weak self] _ in
             Dimmer.reapplyAll()
+            self?.displayRefresh?.cancel()
+            let work = DispatchWorkItem { Displays.refresh() }
+            self?.displayRefresh = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
         }
 
         // The trackpad stops reporting after sleep; pick it back up on wake.
@@ -42,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 TouchEngine.shared.restart()
-                Dimmer.reapplyAll()
+                Displays.refresh()
             }
         }
     }

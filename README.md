@@ -13,13 +13,14 @@
   <img src="docs/gesture.gif" width="460" alt="Um dedo deslizando em cada borda do trackpad">
 </p>
 
-Deslize um dedo ao longo de uma borda do trackpad: para cima e para baixo nas laterais, para os lados na borda de cima. Por padrão:
+Deslize um dedo ao longo de uma borda do trackpad: para cima e para baixo nas laterais, para os lados em cima e embaixo. Por padrão:
 
 - **Borda direita:** volume
 - **Borda esquerda:** brilho da tela onde está o cursor, inclusive monitores externos
-- **Borda de cima:** luz do teclado
+- **Borda de baixo:** luz do teclado
+- **Borda de cima:** nada, por ficar perto demais do teclado
 
-Cada passo dá uma vibração leve no trackpad e mostra o aviso padrão do macOS, o mesmo das teclas (em monitores externos, o do Eslaide). Depois que o deslize começa, ele segue o dedo pelo trackpad inteiro até você levantar, e o ponteiro fica parado.
+Cada passo dá uma vibração leve no trackpad, sem aviso na tela nem som. Brilho e luz do teclado pedem um deslize um pouco mais longo e reto que o volume, para não mudarem sem querer. Depois que o deslize começa, ele segue o dedo pelo trackpad inteiro até você levantar, e o ponteiro fica parado.
 
 <p align="center">
   <img src="docs/panel.png" width="340" alt="Painel do Eslaide na barra de menus">
@@ -31,11 +32,9 @@ Cada passo dá uma vibração leve no trackpad e mostra o aviso padrão do macOS
 
 - **O que cada borda faz:** volume, brilho, luz do teclado ou nada.
 - **Largura da borda e sensibilidade:** quanto o dedo precisa andar para ir de 0 a 100%.
-- **Aviso na tela:** o do macOS, o de outro app (como o Vorssaint) ou automático, que usa o Vorssaint quando ele está aberto.
-- **Som ao mudar o volume:** o mesmo "pop" das teclas.
 - **Vibração:** leve, média ou forte.
 
-**Monitores externos:** o brilho é ajustado pelo próprio monitor (DDC), o mesmo protocolo dos botões dele. Se o monitor não aceitar, comum em HDMI e telas portáteis, a imagem é escurecida por software. Em Macs com Intel, é sempre por software. O macOS não tem aviso de brilho para esses monitores, então o Eslaide mostra o dele.
+**Monitores externos:** o brilho é ajustado pelo próprio monitor (DDC), o mesmo protocolo dos botões dele. Se o monitor não aceitar, comum em HDMI e telas portáteis, a imagem é escurecida por software. Em Macs com Intel, é sempre por software.
 
 **Magic Trackpad:** funciona junto com o trackpad do MacBook, com vibração no trackpad onde está o dedo. Pode conectar e desconectar com o app aberto.
 
@@ -51,7 +50,7 @@ O app é assinado, mas não é notarizado pela Apple. Na primeira vez o macOS va
 xattr -dr com.apple.quarantine /Applications/Eslaide.app
 ```
 
-Na primeira abertura, uma janela explica o gesto e pede a permissão de **Acessibilidade**. Ela é usada para acionar as teclas de volume, brilho e luz do teclado do sistema e para segurar o ponteiro. Sem ela, o app ainda muda os níveis, mas sem o aviso na tela.
+Na primeira abertura, uma janela explica o gesto e pede a permissão de **Acessibilidade**. Ela é usada para segurar o ponteiro durante o deslize. Sem ela, o app ainda muda os níveis, mas cliques e rolagem durante o deslize não são bloqueados.
 
 <p align="center">
   <img src="docs/welcome.png" width="400" alt="Janela de boas-vindas">
@@ -102,8 +101,7 @@ build/Eslaide.app/Contents/MacOS/Eslaide --readme docs
 | `TouchEngine.swift` | Recebe os toques e transforma o gesto em mudanças de nível |
 | `SystemControls.swift` | Volume (CoreAudio), vibração e trava do cursor |
 | `Displays.swift` | Brilho de cada tela (nativo, DDC ou escurecimento) e luz do teclado |
-| `SystemKeys.swift` | Aciona as teclas de volume e brilho do sistema e bloqueia o ponteiro e os cliques durante o deslize |
-| `LevelHUD.swift` | Aviso de brilho em monitores externos |
+| `PointerBlocker.swift` | Permissão de Acessibilidade, pausa ao digitar e bloqueio do ponteiro e dos cliques durante o deslize |
 | `Updater.swift` | Atualização automática pelas releases do GitHub |
 | `MenuView.swift` | Painel da barra de menus |
 | `Onboarding.swift` | Janela de boas-vindas |

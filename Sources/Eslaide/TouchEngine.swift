@@ -17,8 +17,8 @@ final class AppState: ObservableObject {
     /// The edge being slid right now, and where the finger is (0…1, origin bottom-left).
     @Published var activeEdge: Edge?
     @Published var finger = CGPoint(x: 0.5, y: 0.5)
-    /// Accessibility permission: needed for the system HUD and to hold the pointer still.
-    @Published var accessibilityGranted = MediaKeys.trusted
+    /// Accessibility permission: needed to hold the pointer still.
+    @Published var accessibilityGranted = Accessibility.trusted
 
     /// Set by the README image generator so demo levels aren't overwritten.
     var frozen = false
@@ -52,22 +52,20 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Sets a level directly (no HUD). With `applyToSystem: false` only the
-    /// displayed value changes, for when the system keys already did the work.
-    func set(_ control: Control, to value: Double, display: CGDirectDisplayID? = nil,
-             applyToSystem: Bool = true, feedback: Bool = false) {
+    /// Sets a level directly, so macOS shows nothing on screen, unlike with its keys.
+    func set(_ control: Control, to value: Double, display: CGDirectDisplayID? = nil) {
         let v = max(0, min(1, value))
         switch control {
         case .volume:
             volume = v
             muted = v <= 0.001
-            if applyToSystem { SystemVolume.set(Float(v), feedback: feedback) }
+            SystemVolume.set(Float(v))
         case .brightness:
             brightness = v
-            if applyToSystem { Displays.setBrightness(v, of: display ?? brightnessDisplay) }
+            Displays.setBrightness(v, of: display ?? brightnessDisplay)
         case .keyboard:
             keyboard = v
-            if applyToSystem { KeyboardBacklight.set(v) }
+            KeyboardBacklight.set(v)
         }
     }
 }
@@ -82,7 +80,7 @@ private extension Finger {
 /// Turns raw trackpad frames into edge slides.
 ///
 /// A slide only starts when a single finger lands inside an edge and then moves
-/// along it: up/down on the side edges, left/right on the top edge. Dragging the
+/// along it: up/down on the side edges, left/right on the top and bottom ones. Dragging the
 /// pointer onto an edge, moving across it, or using two fingers never changes
 /// anything. Once a slide has started it follows that finger anywhere on the
 /// trackpad until it lifts, and the pointer stays put.
@@ -101,10 +99,6 @@ final class TouchEngine {
         var anchor: Float
         var anchorValue: Double
         var lastStep: Int
-        /// Press the system keys (system HUD) instead of setting levels directly.
-        let usesKeys: Bool
-        /// Show Eslaide's own level: macOS has none for external monitors.
-        let showsHUD: Bool
         let display: CGDirectDisplayID
     }
 
@@ -236,13 +230,14 @@ final class TouchEngine {
                 phase = .ignored
                 return
             }
-            let edges = Edge.containing(x: f.x, y: f.y, width: Float(settings.edgeWidth))
+            let touched = Edge.containing(x: f.x, y: f.y, width: Float(settings.edgeWidth))
                 .filter { settings.action(for: $0) != .none }
-            guard !edges.isEmpty else {
+            guard !touched.isEmpty else {
                 phase = .ignored
                 return
             }
-            if TypingGuard.isTyping {
+            let edges = touched.filter { !TypingGuard.isTyping(firm: settings.isFirm($0)) }
+            if edges.isEmpty {
                 DebugLog.write("edge touch ignored: typing \(Self.describe(f))")
                 phase = .ignored
                 return
@@ -251,7 +246,8 @@ final class TouchEngine {
                 Displays.rereadLevel(of: Displays.at(CursorLock.position))
             }
             DebugLog.write("edge touch \(edges.map(\.rawValue).joined(separator: "+")) \(Self.describe(f))")
-            phase = .candidate(SlideCandidate(start: f, edges: edges), cursor: CursorLock.position)
+            let candidate = SlideCandidate(start: f, edges: edges, firm: Set(edges.filter(settings.isFirm)))
+            phase = .candidate(candidate, cursor: CursorLock.position)
 
         case .ignored:
             return
@@ -300,7 +296,7 @@ final class TouchEngine {
         }
 
         state.refresh()
-        state.accessibilityGranted = MediaKeys.trusted
+        state.accessibilityGranted = Accessibility.trusted
 
         let display = control == .brightness ? Displays.at(cursor) : Displays.builtIn
         // A monitor plugged in just now: not known yet how to reach it.
@@ -308,19 +304,14 @@ final class TouchEngine {
             phase = .ignored
             return
         }
-        let systemHandles = control != .brightness || Displays.isBuiltIn(display)
-        let usesKeys = state.accessibilityGranted && settings.usesSystemKeys && systemHandles
 
         let value: Double
         switch control {
-        case .volume:
-            // The keys unmute at the stored level, so start from there in key mode.
-            value = usesKeys ? state.volume : state.value(of: .volume)
+        case .volume, .keyboard:
+            value = state.value(of: control)
         case .brightness:
             value = Displays.brightness(of: display) ?? 0.5
             state.brightness = value
-        case .keyboard:
-            value = state.keyboard
         }
 
         DebugLog.write("slide \(edge.rawValue) starts \(Self.describe(finger))")
@@ -329,8 +320,7 @@ final class TouchEngine {
         phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
                                anchor: coordinate,
                                anchorValue: value, lastStep: Int((value * steps).rounded()),
-                               usesKeys: usesKeys,
-                               showsHUD: !systemHandles && settings.usesSystemKeys, display: display))
+                               display: display))
         state.activeEdge = edge
         state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
         startWatchdog()
@@ -352,16 +342,7 @@ final class TouchEngine {
 
         let step = Int((raw * steps).rounded())
         if step != slide.lastStep {
-            let value = Double(step) / steps
-            if slide.usesKeys {
-                // The system moves the level one step per key and shows its own HUD.
-                MediaKeys.press(slide.control, up: step > slide.lastStep, times: abs(step - slide.lastStep))
-                state.set(slide.control, to: value, applyToSystem: false)
-            } else {
-                state.set(slide.control, to: value, display: slide.display,
-                          feedback: slide.control == .volume && settings.volumeSound)
-                if slide.showsHUD { LevelHUD.show(slide.control, level: value, on: slide.display) }
-            }
+            state.set(slide.control, to: Double(step) / steps, display: slide.display)
             if step == 0 || step == Int(steps) {
                 Haptics.limit(on: slide.device)
             } else {

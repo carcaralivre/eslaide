@@ -56,7 +56,6 @@ enum Snapshot {
         state.brightness = 0.8125
         state.keyboard = 0.5
         state.frozen = true
-        HUDReplacementApps.ignoreRunning = true
         NSApp.setActivationPolicy(.accessory)
         NSApp.activate(ignoringOtherApps: true)
 

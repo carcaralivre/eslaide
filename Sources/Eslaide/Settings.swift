@@ -27,46 +27,6 @@ enum HapticStrength: Int, CaseIterable, Identifiable {
     var limitID: Int32 { 6 }
 }
 
-/// Who draws the volume/brightness indicator while sliding.
-enum HUDMode: Int, CaseIterable, Identifiable {
-    /// The Mac's own HUD, unless an app that replaces it is running.
-    case automatic
-    /// Always press the system keys, so macOS shows its HUD.
-    case system
-    /// Change levels directly and let another app (like Vorssaint) show them.
-    case otherApp
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .automatic: return "Automático"
-        case .system: return "macOS"
-        case .otherApp: return "Outro app"
-        }
-    }
-}
-
-/// Apps that draw their own volume/brightness indicator in place of the system one.
-enum HUDReplacementApps {
-    static let known: [String: String] = [
-        "com.vorssaint.utils": "Vorssaint",
-    ]
-
-    /// Set by the README image generator so screenshots don't depend on what
-    /// happens to be running on this Mac.
-    static var ignoreRunning = false
-
-    /// Name of the first such app that is running, if any.
-    static var running: String? {
-        if ignoreRunning { return nil }
-        for app in NSWorkspace.shared.runningApplications {
-            if let id = app.bundleIdentifier, let name = known[id] { return name }
-        }
-        return nil
-    }
-}
-
 /// What sliding on an edge controls.
 enum EdgeAction: Int, CaseIterable, Identifiable {
     case none, volume, brightness, keyboard
@@ -96,10 +56,10 @@ final class Settings: ObservableObject {
     @Published var hapticStrength: HapticStrength { didSet { defaults.set(hapticStrength.rawValue, forKey: "hapticStrength") } }
     /// Width of each active edge, as a fraction of the trackpad width.
     @Published var edgeWidth: Double { didSet { defaults.set(edgeWidth, forKey: "edgeWidth") } }
-    @Published var hudMode: HUDMode { didSet { defaults.set(hudMode.rawValue, forKey: "hudMode") } }
     @Published var leftAction: EdgeAction { didSet { defaults.set(leftAction.rawValue, forKey: "leftAction") } }
     @Published var rightAction: EdgeAction { didSet { defaults.set(rightAction.rawValue, forKey: "rightAction") } }
     @Published var topAction: EdgeAction { didSet { defaults.set(topAction.rawValue, forKey: "topAction") } }
+    @Published var bottomAction: EdgeAction { didSet { defaults.set(bottomAction.rawValue, forKey: "bottomAction") } }
     /// Download and install new versions from GitHub on its own.
     @Published var autoUpdate: Bool { didSet { defaults.set(autoUpdate, forKey: "autoUpdate") } }
     /// 0 = slow (long slide for 0 → 100 %), 1 = fast (short slide).
@@ -109,7 +69,7 @@ final class Settings: ObservableObject {
 
     /// Fraction of the trackpad height a side-edge slide needs to go 0 → 100 %.
     var verticalTravel: Float { Float(0.9 - 0.55 * sensitivity) }
-    /// Same for the top edge (the trackpad is wider, so a bit less).
+    /// Same for the top and bottom edges (the trackpad is wider, so a bit less).
     var horizontalTravel: Float { verticalTravel * 0.83 }
 
     var sensitivityTitle: String {
@@ -128,6 +88,7 @@ final class Settings: ObservableObject {
         case .left: action = leftAction
         case .right: action = rightAction
         case .top: action = topAction
+        case .bottom: action = bottomAction
         }
         return action == .keyboard && !KeyboardBacklight.isAvailable ? .none : action
     }
@@ -137,18 +98,7 @@ final class Settings: ObservableObject {
         case .left: leftAction = action
         case .right: rightAction = action
         case .top: topAction = action
-        }
-    }
-
-    /// Play the Mac's volume "pop" on each step when Eslaide sets the volume itself.
-    @Published var volumeSound: Bool { didSet { defaults.set(volumeSound, forKey: "volumeSound") } }
-
-    /// Whether slides should press the system keys (system HUD) right now.
-    var usesSystemKeys: Bool {
-        switch hudMode {
-        case .system: return true
-        case .otherApp: return false
-        case .automatic: return HUDReplacementApps.running == nil
+        case .bottom: bottomAction = action
         }
     }
 
@@ -172,19 +122,37 @@ final class Settings: ObservableObject {
         loginItemNeedsApproval = status == .requiresApproval
     }
 
+    /// Brightness and the keyboard light are easy to change by accident and take
+    /// a firmer slide than volume.
+    func isFirm(_ edge: Edge) -> Bool { action(for: edge) != .volume }
+
     static let edgeWidthRange: ClosedRange<Double> = 0.03...0.12
 
+    /// Up to 1.5 the keyboard light was on the top edge, where thumbs brush it
+    /// while typing, and there was no bottom edge. Runs once: moves the light
+    /// down, and leaves the bottom edge off for anyone who had replaced it.
+    static func moveKeyboardLightDown(in defaults: UserDefaults) {
+        guard !defaults.bool(forKey: "keyboardLightMovedDown") else { return }
+        defaults.set(true, forKey: "keyboardLightMovedDown")
+        guard let top = defaults.object(forKey: "topAction") as? Int else { return }
+        if top == EdgeAction.keyboard.rawValue {
+            defaults.removeObject(forKey: "topAction")
+        } else {
+            defaults.set(EdgeAction.none.rawValue, forKey: "bottomAction")
+        }
+    }
+
     private init() {
+        Self.moveKeyboardLightDown(in: defaults)
         defaults.register(defaults: [
             "enabled": true,
             "hapticsEnabled": true,
             "hapticStrength": HapticStrength.light.rawValue,
             "edgeWidth": 0.05,
-            "hudMode": HUDMode.automatic.rawValue,
-            "volumeSound": false,
             "leftAction": EdgeAction.brightness.rawValue,
             "rightAction": EdgeAction.volume.rawValue,
-            "topAction": EdgeAction.keyboard.rawValue,
+            "topAction": EdgeAction.none.rawValue,
+            "bottomAction": EdgeAction.keyboard.rawValue,
             "autoUpdate": true,
             "sensitivity": 0.55,
             "onboarded": false,
@@ -193,11 +161,10 @@ final class Settings: ObservableObject {
         hapticsEnabled = defaults.bool(forKey: "hapticsEnabled")
         hapticStrength = HapticStrength(rawValue: defaults.integer(forKey: "hapticStrength")) ?? .light
         edgeWidth = defaults.double(forKey: "edgeWidth")
-        hudMode = HUDMode(rawValue: defaults.integer(forKey: "hudMode")) ?? .automatic
-        volumeSound = defaults.bool(forKey: "volumeSound")
         leftAction = EdgeAction(rawValue: defaults.integer(forKey: "leftAction")) ?? .brightness
         rightAction = EdgeAction(rawValue: defaults.integer(forKey: "rightAction")) ?? .volume
-        topAction = EdgeAction(rawValue: defaults.integer(forKey: "topAction")) ?? .keyboard
+        topAction = EdgeAction(rawValue: defaults.integer(forKey: "topAction")) ?? EdgeAction.none
+        bottomAction = EdgeAction(rawValue: defaults.integer(forKey: "bottomAction")) ?? .keyboard
         autoUpdate = defaults.bool(forKey: "autoUpdate")
         sensitivity = defaults.double(forKey: "sensitivity")
         onboarded = defaults.bool(forKey: "onboarded")

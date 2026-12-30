@@ -428,3 +428,9 @@ enum KeyboardBacklight {
         _ = unsafeBitCast(imp, to: SetFn.self)(client, sel, Float(max(0, min(1, level))), id)
     }
 }
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}

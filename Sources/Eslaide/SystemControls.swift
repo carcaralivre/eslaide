@@ -26,7 +26,6 @@ enum SystemVolume {
     private static let queue = DispatchQueue(label: "eslaide.volume", qos: .userInteractive)
     private static let lock = NSLock()
     private static var pending: Float?
-    private static var feedbackPending = false
 
     static func current() -> (level: Float, muted: Bool)? {
         guard let device = defaultOutputDevice() else { return nil }
@@ -36,30 +35,23 @@ enum SystemVolume {
         return (level, muted)
     }
 
-    /// - Parameter feedback: play the volume "pop" once the new level is applied.
-    static func set(_ level: Float, feedback: Bool = false) {
+    static func set(_ level: Float) {
         lock.lock()
         let alreadyQueued = pending != nil
         pending = level
-        if feedback { feedbackPending = true }
         lock.unlock()
         guard !alreadyQueued else { return }
 
         queue.async {
             lock.lock()
             let value = pending
-            let playFeedback = feedbackPending
             pending = nil
-            feedbackPending = false
             lock.unlock()
             guard let value, let device = defaultOutputDevice() else { return }
             if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value) {
                 setFloat(device, kAudioDevicePropertyVolumeScalar, value)
             }
             setUInt32(device, kAudioDevicePropertyMute, value <= 0.001 ? 1 : 0)
-            if playFeedback && value > 0.001 {
-                DispatchQueue.main.async { VolumeFeedback.play() }
-            }
         }
     }
 
@@ -111,22 +103,6 @@ enum SystemVolume {
         guard AudioObjectHasProperty(device, &addr) else { return }
         var v = value
         AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &v)
-    }
-}
-
-/// The same "pop" macOS plays when you press a volume key.
-enum VolumeFeedback {
-    private static let sound = NSSound(
-        contentsOfFile: "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff",
-        byReference: true)
-    private static var lastPlayed = Date.distantPast
-
-    static func play() {
-        // Fast slides cross several steps in a blink; keep it to a tidy click rate.
-        guard Date().timeIntervalSince(lastPlayed) > 0.08, let sound else { return }
-        lastPlayed = Date()
-        sound.stop()
-        sound.play()
     }
 }
 

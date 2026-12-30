@@ -16,6 +16,8 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(Edge.containing(x: 0.97, y: 0.5, width: 0.05), [.right])
         XCTAssertEqual(Edge.containing(x: 0.5, y: 0.93, width: 0.05), [.top])
         XCTAssertEqual(Edge.containing(x: 0.99, y: 0.99, width: 0.05), [.right, .top])
+        XCTAssertEqual(Edge.containing(x: 0.5, y: 0.07, width: 0.05), [.bottom])
+        XCTAssertEqual(Edge.containing(x: 0.01, y: 0.01, width: 0.05), [.left, .bottom])
     }
 
     func testSlidesAlongTheEdge() {
@@ -33,6 +35,17 @@ final class GestureTests: XCTestCase {
     func testCornerFollowsTheDirection() {
         XCTAssertEqual(verdict([.right, .top], from: (0.98, 0.98), to: (0.98, 0.95)), .slide(.right))
         XCTAssertEqual(verdict([.right, .top], from: (0.98, 0.98), to: (0.95, 0.98)), .slide(.top))
+    }
+
+    func testFirmEdgesNeedALongerStraighterSlide() {
+        func firm(to: (Float, Float)) -> SlideCandidate.Verdict {
+            SlideCandidate(start: finger(0.5, 0.04), edges: [.bottom], firm: [.bottom])
+                .verdict(for: [finger(to.0, to.1)])
+        }
+        XCTAssertEqual(firm(to: (0.53, 0.04)), .waiting, "enough for volume, not for these")
+        XCTAssertEqual(firm(to: (0.56, 0.05)), .slide(.bottom))
+        XCTAssertEqual(firm(to: (0.56, 0.08)), .rejected, "diagonal: moving the pointer")
+        XCTAssertEqual(firm(to: (0.5, 0.1)), .rejected)
     }
 
     func testSecondOrOtherFingerRejects() {

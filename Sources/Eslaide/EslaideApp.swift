@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Snapshot.runIfRequested()
         openPanelIfRequested()
         #endif
-        DebugLog.write("launch \(Updater.currentVersion) from \(Bundle.main.bundlePath) trusted=\(MediaKeys.trusted)")
+        DebugLog.write("launch \(Updater.currentVersion) from \(Bundle.main.bundlePath) trusted=\(Accessibility.trusted)")
         NSApp.setActivationPolicy(.accessory)
         AppState.shared.refresh()
         // Starts now if enabled, and stops listening altogether while paused.
@@ -63,11 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Ask for Accessibility (through the welcome window on first launch), then
     /// keep checking until it is granted so the panel shows it without a relaunch.
     private func setUpAccessibility() {
-        if MediaKeys.trusted { return }
+        if Accessibility.trusted { return }
         // On first launch the welcome window explains it and asks instead.
-        if Settings.shared.onboarded { MediaKeys.requestPermission() }
+        if Settings.shared.onboarded { Accessibility.requestPermission() }
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { timer in
-            guard MediaKeys.trusted else { return }
+            guard Accessibility.trusted else { return }
             timer.invalidate()
             AppState.shared.accessibilityGranted = true
         }

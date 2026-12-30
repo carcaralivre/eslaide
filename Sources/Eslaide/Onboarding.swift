@@ -69,15 +69,15 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 StepRow(number: 1, title: "Deslize ao longo de uma borda",
-                        detail: "Comece bem na borda. Para cima e para baixo nas laterais, para os lados no topo.")
+                        detail: "Comece bem na borda. Para cima e para baixo nas laterais, para os lados embaixo.")
                 StepRow(number: 2, title: "Permita Acessibilidade",
-                        detail: "Para mostrar o aviso do Mac e manter o ponteiro parado enquanto você desliza.") {
+                        detail: "Para manter o ponteiro parado enquanto você desliza.") {
                     if state.accessibilityGranted {
                         Label("Permitido", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color(hex: 0x34C77B))
                     } else {
-                        PillButton(title: "Permitir", prominent: true) { MediaKeys.askForPermission() }
+                        PillButton(title: "Permitir", prominent: true) { Accessibility.askForPermission() }
                     }
                 }
                 StepRow(number: 3, title: "Ajuste pela barra de menus",
@@ -159,7 +159,7 @@ struct GestureDemo: View {
     static var slideDuration: Double { land + glide + rest + glide + rest + lift }
 
     static func edges(_ settings: Settings) -> [Edge] {
-        let all: [Edge] = [.right, .left, .top]
+        let all: [Edge] = [.right, .left, .bottom, .top]
         let used = all.filter { settings.action(for: $0) != .none }
         return used.isEmpty ? all : used
     }
@@ -199,6 +199,7 @@ struct GestureDemo: View {
         switch edges[index] {
         case .left, .right: return Frame(edge: edges[index], finger: CGPoint(x: 0.5, y: along), opacity: opacity)
         case .top: return Frame(edge: .top, finger: CGPoint(x: along, y: 0.95), opacity: opacity)
+        case .bottom: return Frame(edge: .bottom, finger: CGPoint(x: along, y: 0.05), opacity: opacity)
         }
     }
 

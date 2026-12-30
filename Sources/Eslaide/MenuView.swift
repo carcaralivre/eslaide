@@ -53,7 +53,7 @@ struct MenuView: View {
         .onAppear {
             place(on: window?.screen ?? NSScreen.main)
             state.refresh()
-            state.accessibilityGranted = MediaKeys.trusted
+            state.accessibilityGranted = Accessibility.trusted
             settings.refreshLoginItem()
             poll?.invalidate()
             poll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
@@ -194,9 +194,9 @@ struct MenuView: View {
             SettingRow(symbol: "lock.open.fill", color: Color(hex: 0xFF9F0A), title: "Permitir Acessibilidade") {
                 EmptyView()
             }
-            Caption("Para mostrar o aviso padrão do Mac e manter o ponteiro parado enquanto você desliza.")
+            Caption("Para manter o ponteiro parado enquanto você desliza.")
             PillButton(title: "Abrir Ajustes", prominent: true, wide: true) {
-                MediaKeys.askForPermission()
+                Accessibility.askForPermission()
             }
         }
     }
@@ -230,23 +230,7 @@ struct MenuView: View {
             SettingRow(symbol: "gauge.with.dots.needle.67percent", color: Color(hex: 0xFF9F0A), title: "Sensibilidade") {
                 InlineSlider(title: "Sensibilidade", value: $settings.sensitivity, range: 0...1, label: settings.sensitivityTitle)
             }
-            Caption("O brilho segue a tela onde está o cursor.")
-        }
-
-        Card {
-            SettingRow(symbol: "rectangle.inset.topright.filled", color: Color(hex: 0x0A84FF), title: "Aviso na tela") {
-                Picker("Aviso na tela", selection: $settings.hudMode) {
-                    ForEach(HUDMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-            }
-            Caption(hudCaption)
-            Divider().padding(.leading, 34)
-            SettingRow(symbol: "speaker.wave.2.fill", color: Color(hex: 0x30B0C7), title: "Som ao mudar o volume") {
-                SmallSwitch("Som ao mudar o volume", isOn: $settings.volumeSound)
-            }
+            Caption("O brilho segue a tela onde está o cursor. Brilho e luz do teclado pedem um deslize mais longo, para não mudarem sem querer.")
         }
 
         Card {
@@ -309,18 +293,6 @@ struct MenuView: View {
         return false
     }
 
-    private var hudCaption: String {
-        switch settings.hudMode {
-        case .automatic:
-            if let app = HUDReplacementApps.running { return "Usando o aviso do \(app)." }
-            return "Usa o do Vorssaint quando ele estiver aberto."
-        case .system:
-            return "O aviso padrão do Mac. Em monitores externos, o do Eslaide."
-        case .otherApp:
-            return "Muda o nível direto e deixa outro app mostrar o aviso."
-        }
-    }
-
     private var updateCaption: String {
         let current = "Versão \(Updater.currentVersion)"
         switch updater.status {
@@ -342,6 +314,7 @@ extension Edge {
         case .left: return "rectangle.lefthalf.inset.filled"
         case .right: return "rectangle.righthalf.inset.filled"
         case .top: return "rectangle.tophalf.inset.filled"
+        case .bottom: return "rectangle.bottomhalf.inset.filled"
         }
     }
 }
@@ -692,11 +665,13 @@ struct TrackpadDiagram: View {
             let w = geo.size.width
             let h = geo.size.height
             let zone = max(12, w * settings.edgeWidth)
-            let topZone = zone * 0.9
-            let sideTop = inset + (settings.action(for: .top) != .none ? topZone + gap : 0)
-            let sideHeight = h - inset - sideTop
-            let topStart = inset + (settings.action(for: .left) != .none ? zone + gap : 0)
-            let topEnd = w - inset - (settings.action(for: .right) != .none ? zone + gap : 0)
+            let flatZone = zone * 0.9
+            let hasTop = settings.action(for: .top) != .none
+            let hasBottom = settings.action(for: .bottom) != .none
+            let sideTop = inset + (hasTop ? flatZone + gap : 0)
+            let sideHeight = h - inset - sideTop - (hasBottom ? flatZone + gap : 0)
+            let flatStart = inset + (settings.action(for: .left) != .none ? zone + gap : 0)
+            let flatEnd = w - inset - (settings.action(for: .right) != .none ? zone + gap : 0)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -716,9 +691,14 @@ struct TrackpadDiagram: View {
                     label(c).position(x: w - inset - zone - 30, y: sideTop + sideHeight / 2)
                 }
                 if let c = settings.action(for: .top).control {
-                    zoneShape(c, edge: .top, width: topEnd - topStart, height: topZone)
-                        .position(x: (topStart + topEnd) / 2, y: inset + topZone / 2)
-                    label(c).position(x: w / 2, y: inset + topZone + 22)
+                    zoneShape(c, edge: .top, width: flatEnd - flatStart, height: flatZone)
+                        .position(x: (flatStart + flatEnd) / 2, y: inset + flatZone / 2)
+                    label(c).position(x: w / 2, y: inset + flatZone + 22)
+                }
+                if let c = settings.action(for: .bottom).control {
+                    zoneShape(c, edge: .bottom, width: flatEnd - flatStart, height: flatZone)
+                        .position(x: (flatStart + flatEnd) / 2, y: h - inset - flatZone / 2)
+                    label(c).position(x: w / 2, y: h - inset - flatZone - 20)
                 }
 
                 VStack(spacing: 3) {
@@ -729,7 +709,7 @@ struct TrackpadDiagram: View {
                         .multilineTextAlignment(.center)
                 }
                 .foregroundStyle(.tertiary)
-                .offset(y: 16)
+                .offset(y: (hasTop ? 16 : 0) - (hasBottom ? 16 : 0))
                 .opacity(active == nil ? 1 : 0.3)
 
                 if let active, let control = settings.action(for: active).control {
@@ -737,7 +717,8 @@ struct TrackpadDiagram: View {
                         switch active {
                         case .left: return CGPoint(x: inset + zone / 2, y: sideTop + (1 - finger.y) * sideHeight)
                         case .right: return CGPoint(x: w - inset - zone / 2, y: sideTop + (1 - finger.y) * sideHeight)
-                        case .top: return CGPoint(x: topStart + finger.x * (topEnd - topStart), y: inset + topZone / 2)
+                        case .top: return CGPoint(x: flatStart + finger.x * (flatEnd - flatStart), y: inset + flatZone / 2)
+                        case .bottom: return CGPoint(x: flatStart + finger.x * (flatEnd - flatStart), y: h - inset - flatZone / 2)
                         }
                     }()
                     Circle()

@@ -25,7 +25,7 @@ enum SystemVolume {
     /// audio interfaces) never stall the slide. Only the latest value is applied.
     private static let queue = DispatchQueue(label: "eslaide.volume", qos: .userInteractive)
     private static let lock = NSLock()
-    private static var pending: Float?
+    private static var pending: (level: Float, muted: Bool)?
 
     static func current() -> (level: Float, muted: Bool)? {
         guard let device = defaultOutputDevice() else { return nil }
@@ -35,10 +35,11 @@ enum SystemVolume {
         return (level, muted)
     }
 
-    static func set(_ level: Float) {
+    /// Level 0 mutes and any other unmutes, unless `muted` says otherwise.
+    static func set(_ level: Float, muted: Bool? = nil) {
         lock.lock()
         let alreadyQueued = pending != nil
-        pending = level
+        pending = (level, muted ?? (level <= 0.001))
         lock.unlock()
         guard !alreadyQueued else { return }
 
@@ -48,10 +49,10 @@ enum SystemVolume {
             pending = nil
             lock.unlock()
             guard let value, let device = defaultOutputDevice() else { return }
-            if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value) {
-                setFloat(device, kAudioDevicePropertyVolumeScalar, value)
+            if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value.level) {
+                setFloat(device, kAudioDevicePropertyVolumeScalar, value.level)
             }
-            setUInt32(device, kAudioDevicePropertyMute, value <= 0.001 ? 1 : 0)
+            setUInt32(device, kAudioDevicePropertyMute, value.muted ? 1 : 0)
         }
     }
 

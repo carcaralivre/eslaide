@@ -20,7 +20,7 @@ Deslize um dedo ao longo de uma borda do trackpad: para cima e para baixo nas la
 - **Borda de baixo:** luz do teclado
 - **Borda de cima:** nada, por ficar perto demais do teclado
 
-Cada passo dá uma vibração leve no trackpad, sem aviso na tela nem som. Brilho e luz do teclado pedem um deslize um pouco mais longo e reto que o volume, para não mudarem sem querer. Depois que o deslize começa, ele segue o dedo pelo trackpad inteiro até você levantar, e o ponteiro fica parado.
+Cada passo dá uma vibração leve no trackpad, sem aviso na tela nem som. Brilho e luz do teclado pedem um deslize um pouco mais longo e reto que o volume, para não mudarem sem querer. Durante o deslize, o ponteiro fica parado. Se o dedo fizer uma curva ou um círculo, o Eslaide entende que você só está movendo o ponteiro: desfaz a mudança e solta o ponteiro.
 
 <p align="center">
   <img src="docs/panel.png" width="340" alt="Painel do Eslaide na barra de menus">

@@ -68,6 +68,12 @@ final class AppState: ObservableObject {
             KeyboardBacklight.set(v)
         }
     }
+
+    func restoreVolume(_ level: Double, muted: Bool) {
+        volume = level
+        self.muted = muted
+        SystemVolume.set(Float(level), muted: muted)
+    }
 }
 
 private extension Finger {
@@ -82,8 +88,9 @@ private extension Finger {
 /// A slide only starts when a single finger lands inside an edge and then moves
 /// along it: up/down on the side edges, left/right on the top and bottom ones. Dragging the
 /// pointer onto an edge, moving across it, or using two fingers never changes
-/// anything. Once a slide has started it follows that finger anywhere on the
-/// trackpad until it lifts, and the pointer stays put.
+/// anything. Once a slide has started it follows that finger while it keeps
+/// going along the edge, and the pointer stays put. A finger that curves away
+/// or circles is moving the pointer: the slide ends and the pointer is let go.
 final class TouchEngine {
     static let shared = TouchEngine()
 
@@ -99,7 +106,11 @@ final class TouchEngine {
         var anchor: Float
         var anchorValue: Double
         var lastStep: Int
+        var changed = false
         let display: CGDirectDisplayID
+        var trace: SlideTrace
+        /// Puts the level back to what it was before the slide.
+        let undo: () -> Void
     }
 
     private enum Phase {
@@ -264,14 +275,14 @@ final class TouchEngine {
             case .slide(let edge):
                 // A button held down means a click-drag (selecting text, moving a window).
                 if let f = fingers.first, !Self.isButtonDown {
-                    beginSlide(edge: edge, finger: f, cursor: cursor)
+                    beginSlide(edge: edge, from: candidate.start, finger: f, cursor: cursor)
                 } else {
                     phase = .ignored
                 }
             }
 
         case let .sliding(slide):
-            // Other fingers are ignored, and so is where this one wanders.
+            // Other fingers are ignored.
             guard let f = fingers.first(where: { $0.id == slide.id }) else {
                 finishSlide()
                 phase = .ignored
@@ -289,7 +300,7 @@ final class TouchEngine {
 
     // MARK: Sliding
 
-    private func beginSlide(edge: Edge, finger: Finger, cursor: CGPoint) {
+    private func beginSlide(edge: Edge, from start: Finger, finger: Finger, cursor: CGPoint) {
         guard let control = settings.action(for: edge).control else {
             phase = .ignored
             return
@@ -306,21 +317,32 @@ final class TouchEngine {
         }
 
         let value: Double
+        let undo: () -> Void
         switch control {
-        case .volume, .keyboard:
+        case .volume:
             value = state.value(of: control)
+            // Muted keeps its own level underneath, so both go back.
+            undo = { [state, level = state.volume, muted = state.muted] in
+                state.restoreVolume(level, muted: muted)
+            }
+        case .keyboard:
+            value = state.value(of: control)
+            undo = { [state] in state.set(.keyboard, to: value) }
         case .brightness:
             value = Displays.brightness(of: display) ?? 0.5
             state.brightness = value
+            undo = { [state] in state.set(.brightness, to: value, display: display) }
         }
 
         DebugLog.write("slide \(edge.rawValue) starts \(Self.describe(finger))")
         CursorLock.lock(at: cursor)
         let coordinate = edge.isVertical ? finger.y : finger.x
+        var trace = SlideTrace(edge: edge, start: start)
+        _ = trace.follow(finger)
         phase = .sliding(Slide(id: finger.id, edge: edge, control: control, device: activeDevice ?? 0,
                                anchor: coordinate,
                                anchorValue: value, lastStep: Int((value * steps).rounded()),
-                               display: display))
+                               display: display, trace: trace, undo: undo))
         state.activeEdge = edge
         state.finger = CGPoint(x: Double(finger.x), y: Double(finger.y))
         startWatchdog()
@@ -328,6 +350,14 @@ final class TouchEngine {
 
     private func update(_ slide: Slide, finger: Finger) {
         var slide = slide
+        if case .strayed(let early) = slide.trace.follow(finger) {
+            DebugLog.write("slide \(slide.edge.rawValue) strayed, early=\(early)")
+            if early, slide.changed { slide.undo() }
+            finishSlide()
+            // Until it lifts, this finger only moves the pointer.
+            phase = .ignored
+            return
+        }
         let coordinate = slide.edge.isVertical ? finger.y : finger.x
         // Fraction of the trackpad that covers 0 → 100 %, from the sensitivity setting.
         let travel = slide.edge.isVertical ? settings.verticalTravel : settings.horizontalTravel
@@ -349,6 +379,7 @@ final class TouchEngine {
                 Haptics.tick(on: slide.device)
             }
             slide.lastStep = step
+            slide.changed = true
         }
 
         CursorLock.hold()
@@ -376,7 +407,8 @@ final class TouchEngine {
             guard let self else { return }
             if Date().timeIntervalSince(self.lastFrame) > 0.6 {
                 self.finishSlide()
-                self.phase = .idle
+                // If the finger is still there, it must lift before the next slide.
+                self.phase = .ignored
                 self.activeDevice = nil
             }
         }

@@ -52,4 +52,7 @@ bool ESBrightnessSet(uint32_t displayID, float value);
 /// Lets a background (menu bar) app hide the pointer.
 void ESCursorAllowBackgroundHide(void);
 
+/// Whether the pointer is showing, whichever app hid it.
+bool ESCursorIsVisible(void);
+
 #endif

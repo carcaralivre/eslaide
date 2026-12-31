@@ -25,7 +25,7 @@ enum SystemVolume {
     /// audio interfaces) never stall the slide. Only the latest value is applied.
     private static let queue = DispatchQueue(label: "eslaide.volume", qos: .userInteractive)
     private static let lock = NSLock()
-    private static var pending: (level: Float, muted: Bool)?
+    private static var pending: Float?
 
     static func current() -> (level: Float, muted: Bool)? {
         guard let device = defaultOutputDevice() else { return nil }
@@ -35,11 +35,10 @@ enum SystemVolume {
         return (level, muted)
     }
 
-    /// Level 0 mutes and any other unmutes, unless `muted` says otherwise.
-    static func set(_ level: Float, muted: Bool? = nil) {
+    static func set(_ level: Float) {
         lock.lock()
         let alreadyQueued = pending != nil
-        pending = (level, muted ?? (level <= 0.001))
+        pending = level
         lock.unlock()
         guard !alreadyQueued else { return }
 
@@ -49,10 +48,10 @@ enum SystemVolume {
             pending = nil
             lock.unlock()
             guard let value, let device = defaultOutputDevice() else { return }
-            if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value.level) {
-                setFloat(device, kAudioDevicePropertyVolumeScalar, value.level)
+            if !setFloat(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value) {
+                setFloat(device, kAudioDevicePropertyVolumeScalar, value)
             }
-            setUInt32(device, kAudioDevicePropertyMute, value.muted ? 1 : 0)
+            setUInt32(device, kAudioDevicePropertyMute, value <= 0.001 ? 1 : 0)
         }
     }
 
@@ -149,6 +148,18 @@ enum CursorLock {
     /// How many more times the first movement after a slide may be corrected.
     static var jumpChecksLeft = 0
 
+    // What the pointer did during the slide, for the log.
+    private static var lockedAt = Date.distantPast
+    private static var corrections = 0
+    private static var farthest: CGFloat = 0
+    static var movesSwallowed = 0
+    static var blockerInterruptions = 0
+    static var report: String {
+        String(format: "%.2fs, pointer put back %d time(s), at most %.0f pt away, %d move(s) swallowed, blocker cut off %d time(s), pointer %@",
+               Date().timeIntervalSince(lockedAt), corrections, farthest, movesSwallowed, blockerInterruptions,
+               ESCursorIsVisible() ? "VISIBLE" : "hidden")
+    }
+
     /// True while pointer movement should be undone: during a slide and just after.
     static var isHolding: Bool { isLocked || Date() < settleUntil }
 
@@ -164,6 +175,11 @@ enum CursorLock {
     static func lock(at point: CGPoint) {
         guard !isLocked else { return }
         isLocked = true
+        lockedAt = Date()
+        corrections = 0
+        farthest = 0
+        movesSwallowed = 0
+        blockerInterruptions = 0
         PointerBlocker.install()
         pinned = CGPoint(x: point.x.rounded(), y: point.y.rounded())
         CGWarpMouseCursorPosition(pinned)
@@ -177,6 +193,8 @@ enum CursorLock {
         guard isHolding else { return }
         let current = position
         if abs(current.x - pinned.x) > 0.5 || abs(current.y - pinned.y) > 0.5 {
+            corrections += 1
+            farthest = max(farthest, abs(current.x - pinned.x), abs(current.y - pinned.y))
             CGWarpMouseCursorPosition(pinned)
         }
     }

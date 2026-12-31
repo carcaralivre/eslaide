@@ -122,9 +122,9 @@ final class Settings: ObservableObject {
         loginItemNeedsApproval = status == .requiresApproval
     }
 
-    /// Brightness and the keyboard light are easy to change by accident and take
-    /// a firmer slide than volume.
-    func isFirm(_ edge: Edge) -> Bool { action(for: edge) != .volume }
+    /// The keyboard light is easy to change by accident and takes a firmer slide.
+    /// The others engage right away: until they do, the pointer still moves.
+    func isFirm(_ edge: Edge) -> Bool { action(for: edge) == .keyboard }
 
     static let edgeWidthRange: ClosedRange<Double> = 0.03...0.12
 

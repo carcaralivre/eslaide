@@ -108,6 +108,7 @@ enum PointerBlocker {
     private static func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            CursorLock.blockerInterruptions += 1
             if let tap, Accessibility.trusted { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
@@ -142,6 +143,7 @@ enum PointerBlocker {
             DebugLog.write("first move after slide ok: \(Int(target.x - current.x)),\(Int(target.y - current.y))")
         }
         guard CursorLock.isHolding else { return false }
+        CursorLock.movesSwallowed += 1
         // Swallow the move so apps don't react, and put the pointer back.
         CursorLock.hold()
         return true

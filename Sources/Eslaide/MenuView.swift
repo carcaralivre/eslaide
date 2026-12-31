@@ -230,7 +230,7 @@ struct MenuView: View {
             SettingRow(symbol: "gauge.with.dots.needle.67percent", color: Color(hex: 0xFF9F0A), title: "Sensibilidade") {
                 InlineSlider(title: "Sensibilidade", value: $settings.sensitivity, range: 0...1, label: settings.sensitivityTitle)
             }
-            Caption("O brilho segue a tela onde está o cursor. Brilho e luz do teclado pedem um deslize mais longo, para não mudarem sem querer.")
+            Caption("O brilho segue a tela onde está o cursor. A luz do teclado pede um deslize mais longo, para não mudar sem querer.")
         }
 
         Card {

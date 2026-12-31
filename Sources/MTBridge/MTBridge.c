@@ -187,3 +187,9 @@ void ESCursorAllowBackgroundHide(void) {
     CGSConnectionID cid = defaultConnection();
     setProperty(cid, cid, CFSTR("SetsCursorInBackground"), kCFBooleanTrue);
 }
+
+bool ESCursorIsVisible(void) {
+    // Resolved at runtime: Apple marks it deprecated.
+    boolean_t (*isVisible)(void) = dlsym(RTLD_DEFAULT, "CGCursorIsVisible");
+    return isVisible ? isVisible() : true;
+}
